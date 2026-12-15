@@ -8,7 +8,7 @@ When Dot delegates work, the other agents usually work in the background. It can
 
 - **Office:** The lead stays visible. Workers move off their desks once all their work is closed. Select a person to inspect the task, latest step, planned follow-up and blockers.
 - **Task board:** Filter by status and search for tasks, people or models. Completed work remains available.
-- **Timeline:** Browse reported changes. The interface distinguishes a requested model from a reported execution model. Missing progress or usage never means zero.
+- **Timeline:** Browse reported changes. Missing progress or usage never means zero.
 
 **Language:** Chinese browser locales default to Simplified Chinese; all others default to English. Switch at the top right. Only the language choice is stored locally if the browser allows it. Task content remains in its original language and is not sent for translation.
 
@@ -56,6 +56,57 @@ node scripts/test-locale.mjs
 The tests use in-memory SQLite and synthetic examples to check identity separation, input validation, idempotency, out-of-order reports, desk occupancy and model labels. A passing local test does not create or verify a hosted installation.
 
 **Access checks:** The two-host gateway in the tests is a simulation, not a sign-in test. The Worker partitions data by platform identity; it does not maintain a separate owner allowlist. Other admitted users could write to their own partition. The platform must block non-owners before they reach the application. Check signed-out, other-account and owner access separately on the default host and any custom host, including the owner's next authorized report through the native plugin. Follow the [acceptance table](docs/custom-domain.md#english). Keep real data out until access is confirmed.
+
+## Assign work by name
+
+Go to **Office → At their desks → Edit names** and save a name for any of `dots1` through `dots6`. To restore one name, select **Reset** and save. Dot remains the lead. Use 1–16 Chinese characters, English letters, digits, hyphens or underscores, starting with a letter or Chinese character. Reserved or duplicate names are disallowed. If you name a slot `miya`, for example, you can say “Ask miya to draw a picture”. No example names are preconfigured.
+
+Current tasks use the new slot name; earlier reports keep their original labels. A name belongs to a slot, not to a permanent identity. The lead reads `hq_status({"task_id":"dot-hq-roster"})`, then verifies a separate private binding and the actual worker’s availability and model. Missing, unavailable, busy or mismatched workers need clarification. The website does not create or control threads.
+
+For upgrades, include `0002_roster.sql` and update your existing plugin skill without changing its binding. First check that no real task already uses the reserved lookup key `dot-hq-roster`. Only the owner should have access. Browser writes to `/api/roster` require trusted Site identity, same-origin requests and the current roster revision. Stale updates conflict instead of overwriting. Never put runtime identifiers, private bindings or credentials on the Site.
+
+## Six worker desks and confirmed starts
+
+Each floor has six worker desks plus a separate lead. One worker occupies one desk even with multiple open tasks. Only queued tasks display “Not started”. Use `hq_report` with a confirmed `started_at`, or mark a genuine start event with `start_event:"started"` and `status:"running"` when its `occurred_at` is the actual start. Keep the same agent and `phase` alias during a continuous run. Change phase on restart. Missing evidence reads “Not recorded”; dispatches, views and ordinary updates are not start times.
+
+## Optional external token push
+
+**Dot HQ only receives and displays authorized summaries. It includes no token collectors or queries and does not provide or initiate unofficial token lookups. These figures are not official billing.** No file uploads are required. An already authorized host can call the tool when it has a new summary. No specific third-party collector is bundled or supported by default.
+
+Keep the instance owner-only with the same Site identity and D1. Include all schema migrations; the new `0001_external_usage.sql` does not alter existing reports. Check that your private Site plugin exposes `hq_usage`. Obtain the existing task alias from task details or an authorized `hq_status` result. Require the user's approval of an explicit producer-to-task mapping. Use one stream of cumulative figures per task. Never guess by title or split daily multi-task totals. Omit raw data and identifiers for devices, users and sessions.
+
+Use the authorized Site plugin. The payload below is synthetic, not a production test. Each instance partitions data by the platform's signed-in user identity. The approval field is a declaration, not a credential. Service access does not supply a user identity. No public webhook or browser write endpoint is provided for token usage. Do not assume any external process can authenticate directly to Sites; never forward account credentials, set identity headers yourself or make the Site public.
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "tools/call",
+  "params": {
+    "name": "hq_usage",
+    "arguments": {
+      "usage_id": "map-totals-01",
+      "task_id": "map-study",
+      "authorization": "approved_task_summary",
+      "source": "external_record",
+      "as_of": "2026-01-01T01:00:00Z",
+      "tokens": {
+        "input": 250,
+        "output": 102,
+        "reasoning": null,
+        "cached": 0,
+        "total": 352
+      }
+    }
+  }
+}
+```
+
+- Each alias is 1–64 ASCII letters, digits, hyphens or underscores, starting with a letter or digit. Generate a new `usage_id` per snapshot. Retries must be identical. Use cutoffs with seconds, timezone and at most millisecond precision. The cutoff must not precede the first task report and must advance, with at most 60 seconds of future clock skew.
+- Supply only the five counters shown above; at least one numeric value is required. Each is an integer from 0 to 10¹², omitted or null. Never infer totals, add sources or substitute zero. Known counters from the same source cannot disappear or decrease. An external record may replace an estimate (`external_estimate`), not the reverse.
+- Success in `result.content[0].text` is a JSON string such as `{"ok":true,"duplicate":false,"usage_id":"map-totals-01","task_id":"map-study","as_of":"2026-01-01T01:00:00.000Z"}`. Exact replays return `duplicate:true`, without reverting newer snapshots. Check RPC errors and `result.isError`. Verify `external_usage` with `hq_status({"task_id":"map-study"})`. These writes never change task status, timestamps or progress.
+- See **Task details → Token usage**. Close details, refresh and reopen for immediate viewing. The visible dashboard checks about once a minute outside demo, detail, search and keyboard interaction. Older tasks may require loading history first. This is not a live subscription.
+- [Producer example](app/examples/push-usage.mjs): `await pushUsage(callTool, approvedTaskId, summary)`, where `summary` is the arguments object above. Supply an authorized host callback for these two tool names, returning the MCP result object, not the full JSON-RPC envelope. The callback verifies only the approved task; it needs permission to read that task. This module is not a transport or an authentication flow. The local test runs this example against the Worker with fake identities and an isolated database.
 
 ## Data and privacy
 

@@ -31,24 +31,41 @@ function uiDuration(seconds,lang){
   const [h,m,s]=[Math.floor(seconds/3600),Math.floor(seconds%3600/60),Math.floor(seconds%60)]
   return lang==='en'?[h?h+'h':'',h||m?m+'m':'',s+'s'].filter(Boolean).join(' '):[h?h+' 小时':'',h||m?m+' 分':'',s+' 秒'].filter(Boolean).join(' ')
 }
-function uiAssignment(t){
-  const s=t.summary||''
-  if((s.match(/派活配置|Dispatch configuration/ig)||[]).length!==1)return ''
-  const match=s.match(/(?:^|[。！？；;，,\s])(?:派活配置|Dispatch configuration)\s*[：:]\s*([A-Za-z0-9][A-Za-z0-9._+· /-]{0,71})\s*[（(]\s*(?:非实测|not measured)\s*[）)](?=$|[\s。！；;，,.])/iu)
-  if(!match)return ''
-  const name=match[1].trim().replace(/\s*\/\s*/g,' · ').replace(/\s+/g,' ')
-  return /^(?:unknown|null|none|n ?· ?a)$/i.test(name)?'':name
+function configuration(t){
+  const summary=t.summary||''
+  if((summary.match(/派活配置|Dispatch configuration/ig)||[]).length!==1)return null
+  // Parse a specific metadata field, never an arbitrary mention of a caveat.
+  const m=/(^|[。！？；;，,\s])(?:派活配置|Dispatch configuration)\s*[：:]\s*([A-Za-z0-9](?:[A-Za-z0-9._+· /-]{0,69}[A-Za-z0-9+])?)(?:\s*[（(]\s*(?:非实测|not measured)\s*[）)](?=$|[\s。！；;，,.])|(?=\s*(?:$|[。！；;，,]|\.(?:\s|$))))/iu.exec(summary)
+  if(!m)return null
+  const name=m[2].trim().replace(/\s*[\/·]\s*/g,' ').replace(/\s+/g,' ')
+  if(/^(?:unknown|null|none|n ?a)$/i.test(name))return null
+  const head=summary.slice(0,m.index+m[1].length).trimEnd()
+  const tail=summary.slice(m.index+m[0].length).replace(/^\s*[。！；;，,.]?\s*/u,'')
+  return {name,text:(head+(head&&tail&&/[a-z0-9.]/i.test(head.at(-1))?' ':'')+tail).trim()}
 }
-function uiModel(t,lang,isDemo=false){
-  if(t.model)return t.model+(lang==='en'?(isDemo?' (demo)':' (reported execution)'):(isDemo?'（演示）':'（执行上报）'))
-  const selected=uiAssignment(t)
-  if(selected)return selected+(lang==='en'?' (assigned)':'（派活指定）')
-  return lang==='en'?'No assignment recorded':'未记录派活配置'
+function uiAssignment(t){return configuration(t)?.name||''}
+function uiSummary(t){return configuration(t)?.text??t.summary??''}
+function uiModel(t,lang){
+  return t.model||uiAssignment(t)||(lang==='en'?'Model not recorded':'模型未记录')
 }
 function uiMetric(value,lang){
   return value==null?(lang==='en'?'Not provided':'未提供'):typeof value==='number'?value.toLocaleString(lang==='en'?'en-GB':'zh-CN'):String(value)
 }
 const I18N={
+  rename: ["编辑名字", "Edit names"],
+  nameIntro: ["保存后可直接告诉主 Dot：“让 名字 做任务”。名字指向固定编号，不会创建代理或更换执行者。", "Save a name, then tell Dot “Ask Name to do the task”. A name refers to a fixed slot. Renaming does not create or replace a worker."],
+  nameRules: ["使用 1–16 个汉字、英文字母、数字、短横线或下划线，汉字或字母开头。名称不区分大小写。", "Use 1–16 Chinese characters, English letters, digits, hyphens or underscores. Start with a Chinese character or letter. Names are case-insensitive."],
+  restoreName: ["恢复", "Reset"],
+  saveNames: ["保存名字", "Save names"],
+  nameSaving: ["正在保存…", "Saving…"],
+  nameSaved: ["已保存。任务历史仍保留上报时的名称。", "Saved. Earlier reports keep their original names."],
+  nameDuplicate: ["名字重复，请给每位执行者不同的名字。", "Use a different name for each worker."],
+  nameReserved: ["名称已被占用或保留，请更换。", "That name is reserved or already in use."],
+  nameInvalid: ["格式不符合要求，请检查每个名字。", "Check the format of each name."],
+  nameConflict: ["另一页面已更改名字。请关闭并刷新后再编辑。", "Names changed elsewhere. Close and refresh before editing."],
+  nameError: ["保存未确认，请刷新核对后再试。", "Save not confirmed. Refresh to verify before retrying."],
+  slotRelated: ["同一编号的其他任务", "Other tasks for this slot"],
+  nameOrigin: ["当前名称按编号显示，历史报告保留原名。", "Current names label slots. Past reports retain their original names."],
   office: ["办公室", "Office"],
   control: ["指挥中心", "Task board"],
   history: ["时间线", "Timeline"],
@@ -137,7 +154,13 @@ const I18N={
   end: ["结束时间", "Finished"],
   noCreated: ["创建时间未记录", "Creation time not recorded"],
   toStart: ["待开工", "Not started"],
-  startNotConfirmed: ["开工时间未确认", "Start time unconfirmed"],
+  pushedTitle: ["外部记录", "External record"],
+  estimateTitle: ["外部估算", "External estimate"],
+  reportedTitle: ["任务报告", "Task report"],
+  cutoff: ["统计截至", "Through"],
+  nonePushed: ["暂无外部用量。", "No external usage received."],
+  pushedNote: ["Dot HQ 只提供接收和显示接口，不内置任何 Token 查询或采集项目。仅接收外部授权的汇总数据，不提供或发起非官方 Token 查询；不是官方计费。两种来源不相加。", "Dot HQ only receives and displays authorized external summaries. It includes no token collectors or queries and does not provide or initiate unofficial token lookups. These figures are not official billing. Sources are never added together."],
+  startNotConfirmed: ["未记录", "Not recorded"],
   endNotConfirmed: ["结束时间未确认", "End time unconfirmed"],
   unfinished: ["尚未结束", "Not finished"],
   toConfirm: ["待核实", "Unconfirmed"],
@@ -177,15 +200,13 @@ const I18N={
   footer: ["仅含主动上报 · 非实时状态 · 每分钟复查", "Reported snapshots only · Not live · Checks every minute"],
   zone: ["北京时间 · UTC+8", "Beijing time · UTC+8"],
   guideSource: ["这些数据从哪里来？", "Where does this data come from?"],
-  guideSourceText: ["这里仅展示 Dot 通过本站报告工具主动提交的任务摘要。不读取后台会话、聊天记录或设备日志。", "Only task summaries submitted by Dot through this site are shown. The dashboard does not read background sessions, chats or device logs."],
+  guideSourceText: ["这里展示主动提交的任务摘要和可选的授权用量汇总。不读取后台会话、聊天记录或设备日志。", "The page shows volunteered task reports and optional authorized usage summaries. The dashboard does not read background sessions, chats or device logs."],
   guideTime: ["什么时候更新？", "When does it update?"],
   guideTimeText: ["打开时读取已有报告；页面可见且未查看详情时，约每分钟复查。上报时间不是刷新时间。", "The page loads reports when opened, then checks roughly once a minute while visible with details closed. Report time is not refresh time."],
   guideOffice: ["怎样看办公室？", "How do desks work?"],
-  guideOfficeText: ["主管常驻。执行者有未结任务时才占工位，优先显示执行中的任务。结束后仍可在指挥中心和时间线查看。动画不代表真实在线状态。", "The lead stays in the office. Workers keep a desk while they have outstanding tasks, with work in progress shown first. Finished tasks stay on the board and timeline. Animation does not indicate real activity."],
-  guideModel: ["模型从哪里来？", "What do model labels mean?"],
-  guideModelText: ["派活指定是分派时的选择，不是实际执行证据。执行上报来自报告中已核实的模型字段。缺失时不会按偏好或旧任务补填。", "Assigned means the model requested at dispatch. Reported execution comes from the verified model field in that report. Neither a preference nor an older task fills a missing value."],
+  guideOfficeText: ["主管使用独立工位。每层另有六个执行工位，超过六名执行者时可换层。执行者有未结任务时才占工位，优先显示执行中的任务。结束后仍可在指挥中心和时间线查看。动画不代表真实在线状态。", "The lead has a dedicated desk. Each floor seats six more workers. Use Next floor for larger teams. Workers keep a desk while they have outstanding tasks, with work in progress shown first. Finished tasks stay on the board and timeline. Animation does not indicate real activity."],
   guideUsage: ["如何理解用量？", "What does usage mean?"],
-  guideUsageText: ["仅展示本次报告明确提供的数字。未知不等于零。自然历时包含等待，并非计算用时。", "Only numbers explicitly included in this report appear. Unknown is not zero. Wall time includes waiting and is not compute time."],
+  guideUsageText: ["Dot HQ 只提供接收和显示接口，不内置任何 Token 查询或采集项目。仅接收外部授权的汇总数据，不提供或发起非官方 Token 查询；不是官方计费。两种来源不相加。 未知不等于零，时长包含等待。", "Dot HQ only receives and displays authorized external summaries. It includes no token collectors or queries and does not provide or initiate unofficial token lookups. These figures are not official billing. Sources are never added together. Missing is not zero. Elapsed time includes waiting."],
   guideDemo: ["演示模式", "Demo mode"],
   guideDemoText: ["示例只在当前页面展示，不会提交到服务器或与真实记录合并。", "Examples appear on this page only. They are never submitted or combined with real reports."],
   unknownState: ["状态未知", "Status unknown"],
@@ -200,7 +221,7 @@ const I18N={
   loadFailed: ["读取失败", "Load failed"],
   noUpdates: ["暂无上报", "No updates"],
   noPct: ["已完成，未填写百分比", "Completed without a percentage"],
-  tokenNote: ["只显示本次报告的已知值，不推算或合计。", "Only reported values are shown. Missing values are not estimated or summed."],
+  tokenNote: ["只显示明确提供的数值，不推算或合计。", "Only reported values are shown. Missing values are not estimated or summed."],
   noBoss: ["未指定上级", "No supervisor specified"],
   calls: [" 次", " calls"],
   stampDay: ["演示快照 · 06-08 18:36", "Demo · 08 Jun 18:36"],

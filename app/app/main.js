@@ -2,7 +2,10 @@
 const $=(q,root=document)=>root.querySelector(q)
 const $$=(q,root=document)=>[...root.querySelectorAll(q)]
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
-const POS=[[240,115],[94,161],[385,161],[171,238],[309,238]]
+// Seat zero belongs to the lead, never to an overflowing worker.
+const POS=[[240,115],[86,154],[394,154],[110,252],[370,252],[161,350],[319,350]]
+const CAPACITY=POS.length-1
+const floorCount=()=>Math.max(1,Math.ceil((onDuty.length-1)/CAPACITY))
 const tones=['#83f4d6','#ffbb82','#aab2ff','#ffc0cd','#94dafa','#d3a7ed','#f5d980']
 const tonesByStatus={running:'#73ecd2',queued:'#a6b9ff',waiting:'#ffce82',blocked:'#ff9d78',completed:'#88c4ff',failed:'#ff8f9a',cancelled:'#b6b7ca',unknown:'#b5bfd6'}
 let STATUS
@@ -42,7 +45,51 @@ function status(t){
   return '<span class="status" style="--tone:'+tone+'"><i class="light"></i>'+(t.placeholder?(fault&&!demo?tr('unknown'):!loaded&&!demo?tr('loading'):tr('noReport')):title)+'</span>'
 }
 const toneOf=who=>colorMap.get(who)||tones[0]
-const agentName=who=>'<span class="agent">'+bot(toneOf(who))+'<span class="cut">'+esc(who)+'</span></span>'
+const slots=Array.from({length:6},(_,i)=>'dots'+(i+1))
+let roster=null,savingRoster=false
+function isRoster(v){
+  return !!v&&Number.isSafeInteger(v.revision)&&v.revision>=0&&Array.isArray(v.entries)&&v.entries.length===slots.length&&
+    v.entries.every((e,i)=>e?.slot===slots[i]&&typeof e.name==='string'&&e.name.length>0&&e.name.length<=16)
+}
+function displayAgent(t){
+  // Names belong to a current slot, never to historical identities or demos.
+  return !demo&&seated(t)&&roster?.entries.find(e=>e.slot===t.agent)?.name||t.agent
+}
+function editNames(message=''){
+  if(demo||fault||!roster)return
+  focusTask=null
+  const fields=roster.entries.map((e,i)=>'<div class="name-row"><label for="alias-'+i+'">'+esc(e.slot)+'</label>'+
+    '<input id="alias-'+i+'" value="'+esc(e.name)+'" placeholder="'+esc(e.slot)+'" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="16" aria-describedby="nameRules">'+
+    '<button type="button" class="link" data-restore="'+i+'" aria-label="'+esc(tr('restoreName')+' '+e.slot)+'">'+tr('restoreName')+'</button></div>').join('')
+  showSheet(tr('rename'),'<div class="alias-body"><p>'+tr('nameIntro')+'</p><p id="nameRules" class="small">'+tr('nameRules')+'</p>'+
+    '<div class="names">'+fields+'</div><p id="rosterResult" role="status" aria-live="polite">'+esc(message)+'</p>'+
+    '<button class="saveNames" id="saveNames" type="button">'+tr('saveNames')+'</button></div>')
+  if(!message)$('#alias-0').focus({preventScroll:true})
+}
+async function saveNames(){
+  if(demo||!roster||fault||savingRoster||!$('#saveNames'))return
+  const doc={revision:roster.revision,entries:slots.map((slot,i)=>({slot,name:$('#alias-'+i).value}))}
+  const note=$('#rosterResult'),save=$('#saveNames')
+  const controls=$$('.alias-body input,.alias-body button')
+  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),12000)
+  savingRoster=true
+  controls.forEach(b=>b.disabled=true)
+  note.textContent=tr('nameSaving')
+  try{
+    const response=await fetch('/api/roster',{method:'POST',headers:{'Content-Type':'application/json','X-Dot-HQ-Action':'save-roster'},
+      credentials:'same-origin',redirect:'error',cache:'no-store',body:JSON.stringify(doc),signal:controller.signal})
+    const result=await response.json()
+    if(!response.ok||!isRoster(result.roster)||result.roster.revision!==doc.revision+1){
+      note.textContent=tr(({duplicate:'nameDuplicate',reserved:'nameReserved',invalid:'nameInvalid',conflict:'nameConflict'})[result.error]||'nameError')
+      return
+    }
+    roster=result.roster
+    render()
+    if($('#sheet').open&&$('#saveNames')===save)editNames(tr('nameSaved'))
+  }catch{note.textContent=tr('nameError')}
+  finally{clearTimeout(timer);savingRoster=false;controls.forEach(b=>b.disabled=false)}
+}
+const agentName=(who,display=who)=>'<span class="agent">'+bot(toneOf(who))+'<span class="cut">'+esc(display)+'</span></span>'
 function mbar(t){
   return '<div class="meter"><div class="summary"><span>'+tr('progress')+'</span><span>'+progressLabel(t)+'</span></div>'+(t.progress==null?'':'<div class="track"><i style="width:'+Number(t.progress)+'%;--tone:'+STATUS[t.status][1]+'"></i></div>')+'</div>'
 }
@@ -62,19 +109,17 @@ function projectDesks(){
   }
   onDuty=members.filter(m=>m.agent==='Dot'||current.has(m.agent))
     .map(m=>({...(current.get(m.agent)||m),level:m.level}))
-  const floors=Math.max(1,Math.ceil((onDuty.length-1)/4))
+  const floors=floorCount()
   floor=Math.max(0,Math.min(floor,floors-1))
-  const team=onDuty.slice(floor*4+1,floor*4+5)
-  // Keep worker-2 at the right-hand desk even when worker-1 finishes. Sparse
-  // entries draw empty furniture without a placeholder character or button.
+  const team=onDuty.slice(1+floor*CAPACITY,1+(floor+1)*CAPACITY)
+  // A named slot always keeps its position. Existing non-slot workers may
+  // occupy spare furniture, but never receive a slot's name or identity.
   visible=[onDuty[0]]
+  for(const t of team)if(slots.includes(t.agent))visible[slots.indexOf(t.agent)+1]=t
   for(const t of team){
-    if(t.agent==='worker-1')visible[1]=t
-    if(t.agent==='worker-2')visible[2]=t
-  }
-  for(const t of team){
-    if(t.agent==='worker-1'||t.agent==='worker-2')continue
-    let index=1
+    if(slots.includes(t.agent))continue
+    const legacy=['worker-1','worker-2'].indexOf(t.agent)+1
+    let index=legacy&&!visible[legacy]?legacy:1
     while(visible[index])index++
     visible[index]=t
   }
@@ -102,13 +147,12 @@ function syncData(){
   for(const t of byAgent.values())add(t,0)
   // Keep named desks stable across refreshes. Only represented task aliases
   // get a seat; previous aliases remain in their historical events.
-  const order=new Map([['Dot',0],['worker-1',1],['worker-2',2]])
-  members.sort((a,b)=>(order.get(a.agent)??3)-(order.get(b.agent)??3))
+  const order=new Map(['Dot',...slots,'worker-1','worker-2'].map((id,i)=>[id,i]))
+  members.sort((a,b)=>(order.get(a.agent)??9)-(order.get(b.agent)??9))
   colorMap=new Map(members.map((t,i)=>[t.agent,i?tones[1+(i-1)%(tones.length-1)]:tones[0]]))
   projectDesks()
 }
 const dataAttr=t=>t.placeholder?'data-help':'data-task="'+esc(t.task_id)+'"'
-const roleFor=t=>t.agent==='Dot'?tr('supervisor'):tr('worker')
 // Only an explicit marker in THIS snapshot conveys dispatch intent. It is
 // never telemetry and never copied across assignments or hand-offs.
 const assignment=uiAssignment
@@ -116,39 +160,42 @@ const modelLabel=t=>uiModel(t,lang,demo)
 const modelFor=t=>esc(modelLabel(t))
 function workerLabel(t,i){
   const [x,y]=POS[i]
-  const plainName=t.agent==='Dot'?'Dot · '+tr('supervisor'):t.agent+(t.status==='running'?'':' · '+STATUS[t.status][0])
-  const description=[t.agent==='Dot'?plainName:t.agent,t.title||tr('empty'),t.placeholder?'':modelLabel(t),STATUS[t.status][0]].join(' · ')
-  const callout=t.placeholder?'':'<span class="callout"><span class="who"><i class="light"></i><strong class="cut">'+esc(plainName)+'</strong><span class="job cut">'+esc(t.title)+'</span></span><span class="model cut'+(t.model||assignment(t)?'':' missing')+'">'+modelFor(t)+'</span></span>'
-  return '<button class="actor seat-'+i+(t.placeholder?'':' reported')+'" '+dataAttr(t)+' data-person="'+esc(t.agent)+'" title="'+esc(description)+'" aria-label="'+esc(description)+'" style="left:'+x/4.8+'%;top:'+y/2.94+'%;--tone:'+t.color+';--actor:'+t.tone+'"><span class="tag"><i class="light"></i><span class="cut">'+esc(plainName)+'</span></span>'+callout+'</button>'
+  const name=t.agent==='Dot'?'Dot · '+tr('supervisor'):displayAgent(t)
+  const description=[name,t.title||tr('empty'),t.placeholder?'':modelLabel(t),STATUS[t.status][0]].join(' · ')
+  const label=t.placeholder?'<span class="tag"><span class="cut">'+esc(name)+'</span></span>':
+    '<span class="callout"><span class="who"><i class="light"></i><strong class="cut">'+esc(name)+'</strong> <span class="model cut'+(t.model||assignment(t)?'':' missing')+'">'+modelFor(t)+'</span></span><span class="job cut">'+esc(t.title)+'</span></span>'
+  return '<button class="actor seat-'+i+(t.placeholder?'':' reported')+'" '+dataAttr(t)+' data-person="'+esc(t.agent)+'" title="'+esc(description)+'" aria-label="'+esc(description)+'" style="left:'+x/4.8+'%;top:'+y/4.14+'%;--tone:'+t.color+';--actor:'+t.tone+'">'+label+'</button>'
 }
 function memberCard(t){
   const extra=tasks.filter(v=>v.agent===t.agent&&seated(v)&&v.task_id!==t.task_id).length
-  const context=t.parent&&t.parent!=='Dot'?'<span class="caption leader">'+tr('parent')+' · '+esc(t.parent)+'</span>':''
-  const actor='<span class="identity">'+agentName(t.agent)+'<span class="role">'+roleFor(t)+'</span>'+(extra>0?'<span class="more">+'+extra+'</span>':'')+'</span>'
-  const title=t.placeholder?tr('empty'):esc(t.title)
-  const model=t.placeholder?'':'<span class="caption model'+(t.model||assignment(t)?'':' missing')+'">'+modelFor(t)+'</span>'
-  const last=stale(t)?'<span class="caption caution">'+tr('reportedAt')+' '+fmt(t.occurred_at,'short')+'</span>':''
-  return '<button class="member '+(t.level?'childAgent':'')+'" style="--actor:'+toneOf(t.agent)+'" '+dataAttr(t)+' data-person="'+esc(t.agent)+'"><span class="line">'+actor+status(t)+'</span>'+context+'<strong class="caption title-text">'+title+'</strong>'+model+last+'</button>'
+  const name=t.agent==='Dot'?'Dot · '+tr('supervisor'):displayAgent(t)
+  const title=t.placeholder?tr('empty'):t.title
+  const model=t.placeholder?'':' <span class="model cut'+(t.model||assignment(t)?'':' missing')+'">'+modelFor(t)+'</span>'
+  const detail=[name,t.placeholder?'':modelLabel(t),title,STATUS[t.status][0],extra?'+'+extra:'',stale(t)?tr('reportedAt')+' '+fmt(t.occurred_at):''].filter(Boolean).join(' · ')
+  return '<button class="member '+(t.level?'childAgent':'')+'" style="--actor:'+toneOf(t.agent)+'" '+dataAttr(t)+' data-person="'+esc(t.agent)+'" title="'+esc(detail)+'" aria-label="'+esc(detail)+'">'+bot(toneOf(t.agent))+
+    '<span class="desk-copy"><span class="desk-ident"><strong class="cut">'+esc(name)+'</strong>'+model+'</span>'+
+    '<span class="desk-work"><span class="job cut">'+esc(title)+'</span>'+(extra?'<span class="more">+'+extra+'</span>':'')+
+    (stale(t)?'<span class="caution" title="'+tr('reportedAt')+' '+fmt(t.occurred_at)+'">!</span>':'')+status(t)+'</span></span></button>'
 }
 function showRoom(){
-  const numFloors=Math.max(1,Math.ceil((onDuty.length-1)/4))
+  const numFloors=floorCount()
   const n=tasks.length
   const emptyTitle=fault&&!demo?tr('errorTitle'):!loaded&&!demo?tr('loadingReports'):tr('emptyTitle')
   const emptyCaption=fault&&!demo?tr('errorHint'):!loaded&&!demo?tr('soon'):tr('emptyHint')
   const toolbar=(n?'<span class="counter">'+tr('reported')+' <b>'+n+'</b></span><span class="split"></span><span class="counter">'+tr('running')+' <b>'+tasks.filter(t=>t.status==='running').length+'</b></span>':'<span>'+(fault&&!demo?tr('noState'):!loaded&&!demo?tr('loadingShort'):tr('waitingFirst'))+'</span>')
-  return '<div class="grid"><section class="panel room" aria-label="'+tr('panorama')+'"><div class="floor"><canvas width="480" height="294" aria-hidden="true"></canvas>'+visible.map(workerLabel).join('')+'</div><div class="desk-controls">'+toolbar+'<span class="spacer"></span>'+(numFloors>1?'<button id="floor" class="mini">'+tr('floor')+' '+(floor+1)+' / '+numFloors+'</button>':'')+'<button id="pause" class="mini" aria-label="'+(paused?tr('resume'):tr('pause'))+'" title="'+(paused?tr('resume'):tr('pause'))+'">'+icon(paused?'play':'pause')+'</button></div></section>'+
-  '<section class="panel roster"><div class="head"><h2>'+tr('desks')+'</h2><span>'+(n?tr('deskRule'):fault&&!demo?tr('unknownState'):!loaded&&!demo?tr('loading'):tr('emptyView'))+'</span></div><div class="members"><div class="list">'+onDuty.map(memberCard).join('')+(!n?'<div class="empty"><strong>'+emptyTitle+'</strong><p>'+emptyCaption+'</p><button class="link" data-demo>'+tr('enterDemo')+'</button></div>':'')+'</div></div><div class="bottom"><button class="link" data-view="control">'+tr('showAll')+'</button></div></section></div>'+
+  return '<div class="grid"><section class="panel room" aria-label="'+tr('panorama')+'"><div class="floor"><canvas width="480" height="414" aria-hidden="true"></canvas>'+visible.map(workerLabel).join('')+'</div><div class="desk-controls">'+toolbar+'<span class="spacer"></span>'+(numFloors>1?'<button id="floor" class="mini">'+tr('floor')+' '+(floor+1)+' / '+numFloors+'</button>':'')+'<button id="pause" class="mini" aria-label="'+(paused?tr('resume'):tr('pause'))+'" title="'+(paused?tr('resume'):tr('pause'))+'">'+icon(paused?'play':'pause')+'</button></div></section>'+
+  '<section class="panel roster"><div class="head"><h2>'+tr('desks')+'</h2>'+(!demo&&roster&&!fault?'<button id="rename" class="link editNames">'+tr('rename')+'</button>':'')+'<span>'+(n?tr('deskRule'):fault&&!demo?tr('unknownState'):!loaded&&!demo?tr('loading'):tr('emptyView'))+'</span></div><div class="members"><div class="list">'+onDuty.map(memberCard).join('')+(!n?'<div class="empty"><strong>'+emptyTitle+'</strong><p>'+emptyCaption+'</p><button class="link" data-demo>'+tr('enterDemo')+'</button></div>':'')+'</div></div><div class="bottom"><button class="link" data-view="control">'+tr('showAll')+'</button></div></section></div>'+
   '<section class="panel recent"><div class="head"><h2>'+tr('recent')+'</h2><button class="link" data-view="history">'+tr('allReports')+'</button></div>'+(events.length?'<div class="events">'+events.slice(0,4).map(t=>eventLine(t,true)).join('')+'</div>':'<div class="empty"><p>'+(fault?tr('recentError'):loaded?tr('noRecent'):tr('loadingReports'))+'</p></div>')+'</section>'
 }
 function eventLine(t,recent=false){
-  return '<button class="event" '+dataAttr(t)+'><time datetime="'+esc(t.occurred_at)+'">'+fmt(t.occurred_at,recent?'short':'clock')+'</time>'+agentName(t.agent)+'<div class="what"><span class="cut">'+esc(t.title)+'</span>'+(t.step||t.summary?'<small class="cut">'+esc(t.step||t.summary)+'</small>':'')+'</div>'+status(t)+'</button>'
+  return '<button class="event" '+dataAttr(t)+'><time datetime="'+esc(t.occurred_at)+'">'+fmt(t.occurred_at,recent?'short':'clock')+'</time>'+agentName(t.agent)+'<div class="what"><span class="cut">'+esc(t.title)+'</span>'+(t.step||uiSummary(t)?'<small class="cut">'+esc(t.step||uiSummary(t))+'</small>':'')+'</div>'+status(t)+'</button>'
 }
 function controls(){
   return '<div class="headingFilters"><div class="filter" id="filters"></div><label class="search">'+icon('search')+'<input type="search" id="search" maxlength="110" value="'+esc(query)+'" aria-label="'+tr('search')+'" placeholder="'+tr('searchHint')+'"></label></div><div id="results"></div>'
 }
 function showResults(){
   const history=view==='history',source=history?events:tasks
-  const items=source.filter(t=>!query.trim()||[t.title,t.agent,t.parent,t.step,t.category,t.model,modelLabel(t),t.summary,t.task_id].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
+  const items=source.filter(t=>!query.trim()||[t.title,t.agent,history?'':displayAgent(t),t.parent,t.step,t.category,t.model,modelLabel(t),uiSummary(t),t.task_id].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
   const keys=['all',...Object.keys(STATUS).filter(k=>items.some(t=>t.status===k)||k===filter)]
   $('#filters').innerHTML=keys.map(k=>'<button class="chip" data-filter="'+k+'" aria-pressed="'+(k===filter)+'">'+(k==='all'?tr('all'):STATUS[k][0])+'<b>'+(k==='all'?items.length:items.filter(t=>t.status===k).length)+'</b></button>').join('')
   const found=items.filter(t=>filter==='all'||t.status===filter)
@@ -159,7 +206,7 @@ function showResults(){
     for(let t of found.slice(0,limit)){const k=fmt(t.occurred_at,'day');if(!grouped.has(k))grouped.set(k,[]);grouped.get(k).push(t)}
     html=[...grouped.entries()].map(([k,list])=>'<section class="panel history"><h2 class="historyDay">'+k+'</h2>'+list.map(t=>eventLine(t)).join('')+'</section>').join('')
   }else{
-    html='<div class="cards">'+found.slice(0,limit).map(t=>'<button class="panel task" '+dataAttr(t)+'><div class="cardHead">'+agentName(t.agent)+status(t)+'</div><strong>'+esc(t.title)+'</strong><span class="task-model">'+modelFor(t)+'</span><p>'+esc(t.step||t.summary||tr('noStep'))+'</p>'+mbar(t)+'<div class="tray"><span>'+tr('totalTokens')+' · '+(t.tokens?.total==null?tr('missing'):metric(t.tokens.total))+'</span><span class="'+(stale(t)?'caution':'')+'">'+fmt(t.occurred_at,'short')+'</span></div></button>').join('')+'</div>'
+    html='<div class="cards">'+found.slice(0,limit).map(t=>'<button class="panel task" '+dataAttr(t)+'><div class="cardHead">'+agentName(t.agent,displayAgent(t))+status(t)+'</div><strong>'+esc(t.title)+'</strong><span class="task-model">'+modelFor(t)+'</span><p>'+esc(t.step||uiSummary(t)||tr('noStep'))+'</p>'+mbar(t)+'<div class="tray"><span>'+tr('totalTokens')+' · '+(t.tokens?.total==null?tr('missing'):metric(t.tokens.total))+'</span><span class="'+(stale(t)?'caution':'')+'">'+fmt(t.occurred_at,'short')+'</span></div></button>').join('')+'</div>'
   }
   if(found.length>limit)html+='<button class="outline load" data-more>'+tr('showMore')+'</button>'
   else if(!demo&&hasMore)html+='<button class="outline load" data-older>'+tr('oldReports')+'</button>'
@@ -213,7 +260,7 @@ function showSheet(title,body){
 }
 function help(){
   focusTask=null
-  const sections=['guideSource','guideTime','guideOffice','guideModel','guideUsage','guideDemo']
+  const sections=['guideSource','guideTime','guideOffice','guideUsage','guideDemo']
   showSheet(tr('dataGuide'),sections.map(k=>section(tr(k),'<p>'+tr(k+'Text')+'</p>')).join(''))
 }
 function taskInfo(t,history){
@@ -244,11 +291,22 @@ function taskInfo(t,history){
     }else if(Number.isFinite(seconds))duration=tr('clockSkew')
     else if(['waiting','blocked'].includes(t.status))duration=tr('unfinished')
   }
-  const rows=[[tr('taskId'),esc(t.task_id)],[tr('agent'),esc(t.agent)],[tr('supervisor'),esc(t.parent||(t.agent==='Dot'?tr('self'):tr('notSpecified')))],[tr('model'),modelFor(t)],[tr('priority'),priority?esc(priority):tr('notSpecified')],[tr('category'),category?esc(category):tr('uncategorized')],[tr('created'),created?fmt(created):tr('noCreated')],[tr('start'),start],[tr('end'),finish],[label,duration]]
+  const rows=[[tr('taskId'),esc(t.task_id)],[tr('agent'),esc(displayAgent(t))+(displayAgent(t)!==t.agent?' · '+esc(t.agent):'')],[tr('supervisor'),esc(t.parent||(t.agent==='Dot'?tr('self'):tr('notSpecified')))],[tr('model'),modelFor(t)],[tr('priority'),priority?esc(priority):tr('notSpecified')],[tr('category'),category?esc(category):tr('uncategorized')],[tr('created'),created?fmt(created):tr('noCreated')],[tr('start'),start],[tr('end'),finish],[label,duration]]
   if(t.elapsed_seconds!=null)rows.push([tr('reportedTime'),elapsed(t.elapsed_seconds)])
   return dl(rows)+(note?'<p class="small">'+note+'</p>':'')+(carried.length?'<p class="small">'+tr('carried')+carried.join(lang==='en'?', ':'、')+(lang==='en'?'.':'。')+'</p>':'')
 }
+const externalUsage=new Map()
 function tokenInfo(t){
+  const u=!demo&&externalUsage.get(t.task_id)
+  const heading=label=>'<h3 class="subtitle">'+label+'</h3>'
+  const base=heading(tr('reportedTitle'))+reportedTokens(t)
+  if(demo)return base
+  const extra=u?heading(u.source==='external_record'?tr('pushedTitle'):tr('estimateTitle'))+
+    '<p class="small">'+tr('cutoff')+' '+fmt(u.as_of)+'</p>'+reportedTokens(u):
+    '<p class="small">'+tr('nonePushed')+'</p>'
+  return base+extra+'<p class="small">'+tr('pushedNote')+'</p>'
+}
+function reportedTokens(t){
   if(!t.tokens||!Object.values(t.tokens).some(v=>v!=null))return '<p>'+tr('noTokens')+'</p>'
   const rows=[[tr('input'),'input'],[tr('output'),'output'],[tr('cached'),'cached'],[tr('reasoning'),'reasoning'],[tr('total'),'total']]
   return dl(rows.map(([label,key])=>[label,t.tokens[key]==null?tr('missing'):metric(t.tokens[key])]))+'<p class="small">'+tr('tokenNote')+'</p>'
@@ -264,18 +322,18 @@ function showDetail(id){
   const up=members.find(a=>a.agent===t.parent)
   const children=members.filter(a=>a.parent===t.agent&&a.agent!==t.agent)
   const related=events.filter(e=>e.task_id===id)
-  function personLink(item){return '<button class="child" '+dataAttr(item)+'>'+agentName(item.agent)+status(item)+'</button>'}
-  let html=section('','<div class="cardHead">'+agentName(t.agent)+status(t)+'</div><h3 class="hero">'+esc(t.title)+'</h3>'+
+  function personLink(item){return '<button class="child" '+dataAttr(item)+'>'+agentName(item.agent,displayAgent(item))+status(item)+'</button>'}
+  let html=section('','<div class="cardHead">'+agentName(t.agent,displayAgent(t))+status(t)+'</div><h3 class="hero">'+esc(t.title)+'</h3>'+
     '<small class="'+(stale(t)?'caution':'')+'">'+tr('reportedAt')+' '+fmt(t.occurred_at)+'</small>'+(stale(t)?'<p><span class="caution">'+tr('stale')+'</span></p>':'')+
-    mbar(t)+(t.summary?'<p><strong>'+tr('taskSummary')+'</strong> · '+esc(t.summary)+'</p>':''))
+    mbar(t)+(uiSummary(t)?'<p><strong>'+tr('taskSummary')+'</strong> · '+esc(uiSummary(t))+'</p>':''))
   const steps=(key,items)=>items?.length?'<h3 class="subtitle">'+key+'</h3><ul>'+items.map(s=>'<li>'+esc(s)+'</li>').join('')+'</ul>':''
   html+=section(tr('step'),'<p>'+(t.step?esc(t.step):t.status==='queued'?tr('pending'):seated(t)?tr('pendingStep'):tr('unrecordedStep'))+'</p>'+steps(tr('done'),t.done)+steps(tr('next'),t.next))
-  html+=section(tr('taskInfo'),taskInfo(t,related))
-  html+=section(tr('relations'),(t.parent?'<div class="small">'+tr('parent')+'</div>'+(up?personLink(up):'<p>'+esc(t.parent)+' · '+tr('emptyView')+'</p>'):'<p>'+(t.agent==='Dot'?tr('self'):tr('noBoss'))+'</p>')+(children.length?'<div class="small">'+tr('children')+'</div>'+children.map(personLink).join(''):'')+(others.length?'<h3 class="subtitle">'+tr('otherTasks')+'</h3>'+others.map(a=>'<button class="child" '+dataAttr(a)+'><span>'+esc(a.title)+'</span>'+status(a)+'</button>').join(''):''))
+  html+=section(tr('taskInfo'),taskInfo(t,related)+(displayAgent(t)!==t.agent?'<p class="small">'+tr('nameOrigin')+'</p>':''))
+  html+=section(tr('relations'),(t.parent?'<div class="small">'+tr('parent')+'</div>'+(up?personLink(up):'<p>'+esc(t.parent)+' · '+tr('emptyView')+'</p>'):'<p>'+(t.agent==='Dot'?tr('self'):tr('noBoss'))+'</p>')+(children.length?'<div class="small">'+tr('children')+'</div>'+children.map(personLink).join(''):'')+(others.length?'<h3 class="subtitle">'+tr(slots.includes(t.agent)?'slotRelated':'otherTasks')+'</h3>'+others.map(a=>'<button class="child" '+dataAttr(a)+'><span>'+esc(a.title)+'</span>'+status(a)+'</button>').join(''):''))
   html+=section(tr('tokens'),tokenInfo(t))
   if(t.tools?.length)html+=section(tr('tools'),dl(t.tools.map(v=>[v.name,metric(v.count)+(lang==='en'&&v.count===1?' call':tr('calls'))])))
   html+=section(tr('files'),t.files?.length?t.files.map(f=>'<div class="file">'+icon('file')+(f.url?'<a href="'+esc(f.url)+'" rel="noreferrer noopener" target="_blank">'+esc(f.name)+'</a>':'<span>'+esc(f.name)+'</span><span class="small">'+tr('noLink')+'</span>')+'</div>').join(''):'<p>'+tr('noFiles')+'</p>')
-  html+=section(tr('reports'),related.map(e=>'<div class="ev" style="--tone:'+STATUS[e.status][1]+'"><div class="summary"><span>'+STATUS[e.status][0]+'</span><span>'+progressLabel(e)+'</span></div><time>'+fmt(e.occurred_at)+'</time>'+(e.step?'<p>'+esc(e.step)+'</p>':'')+(e.summary&&e.summary!==e.step?'<p>'+esc(e.summary)+'</p>':'')+'</div>').join('')+(!demo&&hasMore?'<p class="small">'+tr('partialTask')+'</p>':''))
+  html+=section(tr('reports'),related.map(e=>'<div class="ev" style="--tone:'+STATUS[e.status][1]+'"><div class="summary"><span>'+STATUS[e.status][0]+'</span><span>'+progressLabel(e)+'</span></div><time>'+fmt(e.occurred_at)+'</time>'+(e.step?'<p>'+esc(e.step)+'</p>':'')+(uiSummary(e)&&uiSummary(e)!==e.step?'<p>'+esc(uiSummary(e))+'</p>':'')+'</div>').join('')+(!demo&&hasMore?'<p class="small">'+tr('partialTask')+'</p>':''))
   showSheet(tr('details'),html)
 }
 $('#sheet').addEventListener('click',e=>{if(e.target===$('#sheet')&&e.clientX<$('#sheet').getBoundingClientRect().left)$('#sheet').close()})
@@ -286,6 +344,9 @@ document.addEventListener('click',e=>{
   if(!b)return
   const d=b.dataset
   if(b.id==='language'){lang=applyLanguage(globalThis,lang==='en'?'zh-CN':'en',true);render();$('#language').focus({preventScroll:true})}
+  else if(b.id==='rename')editNames()
+  else if('restore'in d){const field=$('#alias-'+d.restore);field.value=slots[Number(d.restore)];field.focus();field.select()}
+  else if(b.id==='saveNames')saveNames()
   else if(d.view){view=d.view;reset();render()}
   else if(d.task)showDetail(d.task)
   else if(b.id==='help'||'help'in d)help()
@@ -294,7 +355,7 @@ document.addEventListener('click',e=>{
     demo=!demo;reset();render()
     if(!demo)refresh()
   }
-  else if(b.id==='floor'){floor=(floor+1)%Math.ceil((onDuty.length-1)/4);render()}
+  else if(b.id==='floor'){floor=(floor+1)%floorCount();render()}
   else if(b.id==='pause'){paused=!paused;render();$('#pause')?.focus({preventScroll:true})}
   else if(['refresh','retry'].includes(b.id))refresh()
   else if(d.filter){filter=d.filter;limit=35;showResults()}
@@ -317,6 +378,8 @@ async function refresh(older=false){
     const same=loaded&&!older&&revision===result.revision&&!wasFault
     loaded=true;fault=false
     if(!same){
+      if(!older){externalUsage.clear();roster=isRoster(result.roster)?result.roster:null}
+      for(const entry of result.external_usage||[])externalUsage.set(entry.task_id,entry)
       const rows=older?[...raw,...result.reports]:result.reports
       raw=[...new Map(rows.map(t=>[t.report_id,t])).values()]
       offset=(older?offset:0)+result.reports.length

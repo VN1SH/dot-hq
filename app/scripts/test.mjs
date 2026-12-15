@@ -10,12 +10,18 @@ const sql=await readFile('dist/drizzle/0000_hq_reports.sql','utf8')
 const sourceSql=await readFile('drizzle/0000_hq_reports.sql','utf8')
 assert.equal(sql,sourceSql)
 for(const line of sql.split('--> statement-breakpoint'))db.exec(line)
+const usageSql=await readFile('dist/drizzle/0001_external_usage.sql','utf8')
+assert.equal(usageSql,await readFile('drizzle/0001_external_usage.sql','utf8'))
+db.exec(usageSql)
+const rosterSql=await readFile('dist/drizzle/0002_roster.sql','utf8')
+assert.equal(rosterSql,await readFile('drizzle/0002_roster.sql','utf8'))
+db.exec(rosterSql)
 const DB={
   prepare(src){
     const query=db.prepare(src)
     return {bind:(...args)=>({
       all(){return {results:query.all(...args)}},
-      execute(){return src.startsWith('INSERT')?{meta:query.run(...args)}:this.all()}
+      execute(){return (src.startsWith('INSERT')||src.startsWith('UPDATE'))?{meta:query.run(...args)}:this.all()}
     })}
   },
   batch(stmts){
@@ -50,7 +56,7 @@ assert.equal((await http('/mcp','POST','{}','owner-a',{'Content-Type':'text/plai
 assert.equal((await http('/mcp','POST','a'.repeat(20000))).status,413)
 assert.equal((await (await http('/mcp','POST','{')).json()).error.code,-32700)
 assert.deepEqual((await rpc('server/discover')).result.supportedVersions,['2026-07-28'])
-assert.deepEqual((await rpc('tools/list')).result.tools.map(t=>t.name),['hq_status','hq_report'])
+assert.deepEqual((await rpc('tools/list')).result.tools.map(t=>t.name),['hq_status','hq_report','hq_usage'])
 assert.ok((await call('hq_report',report,null)).error)
 assert.ok((await call('hq_status',{},null)).error)
 assert.deepEqual((await call('hq_status')).tasks,[])
@@ -109,7 +115,7 @@ function element(key){
   if(!nodes.has(key))nodes.set(key,{
     dataset:{},classList:{toggle(){}},addEventListener(){},setAttribute(){},removeAttribute(){},
     matches(){return false},focus(){},showModal(){this.open=true},close(){this.open=false},
-    getContext(){return {fillRect(...args){assert.ok(args.every(Number.isFinite));rects++}}}
+    getContext(){return {save(){},translate(){},restore(){},fillRect(...args){assert.ok(args.every(Number.isFinite));rects++}}}
   })
   return nodes.get(key)
 }
@@ -143,7 +149,7 @@ run("view='history';query='校对';filter='all';render()")
 assert.match(element('#results').innerHTML,/小满/)
 run("reset();demo=false;raw=state.reports;view='office';render();showDetail('test-a')")
 assert.equal(run('tasks.length'),1)
-assert.match(element('#detail').innerHTML,/未记录派活配置/)
+assert.match(element('#detail').innerHTML,/模型未记录/)
 assert.match(element('#detail').innerHTML,/输出<\/dt><dd>0/)
 assert.ok(!element('#detail').innerHTML.includes('小岚'))
 run("raw[0].title='<img onerror=x>';render();showDetail('test-a')")
@@ -177,7 +183,7 @@ assert.equal(run('events.find(v=>v.report_id==="task-a-11").agent'),'previous al
 assert.ok(!officePart().includes('previous alias'))
 assert.ok(room.split('最近动态')[1].includes('previous alias'))
 for(const region of deskRegions()){
-  for(const value of ['Synthetic Extra High','Example task-a','未记录派活配置','主管'])assert.ok(region.includes(value),'missing '+value)
+  for(const value of ['Synthetic Extra High','Example task-a','模型未记录','主管'])assert.ok(region.includes(value),'missing '+value)
   assert.ok(!region.includes('worker-2')&&!region.includes('Example task-b'))
 }
 assert.match(room,/已完成/)
@@ -220,15 +226,50 @@ for(const [status,label] of [['queued','排队中'],['waiting','待确认'],['bl
   assert.equal(run('visible[2].status'),status)
   for(const region of deskRegions())assert.ok(region.includes(label))
 }
-ctx.morePeople=['nova','iris','pico'].map((agent,i)=>snapshot('other'+i,agent,'2'+i,'waiting'))
+ctx.morePeople=['nova','iris','pico','lark','fern'].map((agent,i)=>snapshot('other'+i,agent,'2'+i,'waiting'))
 run("view='office';raw=[...fixture,...concurrent,...morePeople];render()")
-assert.equal(run('onDuty.length'),6)
+assert.equal(run('onDuty.length'),8)
+assert.equal(run('POS.length'),7)
+assert.equal(run('visible.length'),7)
+assert.equal(run('floorCount()'),2)
+assert.equal(new Set(seatedNames().split(',')).size,7)
+const checkSeats=run('POS')
+for(const [i,[x,y]] of checkSeats.entries()){
+  assert.ok(x>=74 && x<=406 && y>=36 && y+61<=414)
+  for(const [u,v] of checkSeats.slice(i+1)){
+    assert.ok(Math.abs(x-u)>=150 || Math.abs(y-v)>=97,'no link, desk or label overlap')
+  }
+}
 assert.equal(run("visible.slice(0,3).map(a=>a.agent).join(',')"),'Dot,worker-1,worker-2')
 assert.ok(element('#page').innerHTML.includes('换层'))
 run("floor=1;render()")
 assert.equal(run('visible.length'),2)
 assert.equal(run('visible[0].agent'),'Dot')
 assert.equal(run('visible[1].status'),'waiting')
+run("raw=[...fixture,...concurrent,...morePeople.slice(0,4)];render()")
+assert.equal(run('floor'),0)
+assert.equal(run('floorCount()'),1)
+assert.equal(run('visible.length'),7)
+assert.equal(new Set(seatedNames().split(',')).size,7)
+assert.equal(run('visible[2].task_id'),'open')
+assert.ok(!element('#page').innerHTML.includes('id="floor"'))
+assert.equal((element('#page').innerHTML.match(/class="actor seat-/g)||[]).length,7)
+for(const count of [0,1,4,5,6,7,12,13,19]){
+  ctx.crowd=Array.from({length:count},(_,i)=>snapshot('job'+i,'alias'+i,'35',['waiting','queued','blocked','running'][i%4]))
+  run("raw=crowd;floor=0;render()")
+  const seen=new Set()
+  assert.equal(run('floorCount()'),Math.max(1,Math.ceil(count/6)))
+  for(let p=0;p<run('floorCount()');p++){
+    ctx.pageNumber=p
+    run('floor=pageNumber;render()')
+    const [lead,...present]=seatedNames().split(',')
+    assert.equal(lead,'Dot')
+    assert.equal(present.length,Math.min(count-6*p,6))
+    for(const a of present){assert.ok(!seen.has(a));seen.add(a)}
+  }
+  assert.equal(seen.size,count)
+}
+console.log('PASS: dedicated lead, 0–19 arbitrary workers, six per floor, mixed states and non-overlapping signboards')
 run("raw=[fixture[0]];render()")
 assert.equal(run('floor'),0)
 assert.equal(run('members.length'),1)
@@ -236,12 +277,12 @@ assert.ok(!element('#page').innerHTML.includes('worker-2'))
 run("raw=[{...fixture[2],model:'<img src=x>',title:'<b>task</b>'}];render()")
 assert.ok(!element('#page').innerHTML.includes('<img'))
 assert.ok(element('#page').innerHTML.includes('&lt;b&gt;task&lt;/b&gt;'))
-assert.ok(html.includes('@container (min-width: 37rem)'))
+assert.ok(html.includes('@container (max-width:31rem)'))
 assert.ok(html.includes('@media(max-width:670px)'))
 console.log('PASS: active desks, fixed supervisor and named seat positions, alias retention, terminal/unknown removal, parallel running precedence, pending states, historical details, responsive labels, overflow floors and escaping')
 const infoCheck=(record,prior=[])=>{ctx.checkRecord=record;ctx.checkPrior=prior;return run("taskInfo(checkRecord,checkPrior)")}
 const q={...ctx.fixture[2],status:'queued',model:null,created_at:'2026-06-01T05:00:00Z'}
-for(const phrase of ['待开工','尚未结束','尚未开始计时','未记录派活配置','未指定','未分类'])assert.ok(infoCheck(q).includes(phrase))
+for(const phrase of ['待开工','尚未结束','尚未开始计时','模型未记录','未指定','未分类'])assert.ok(infoCheck(q).includes(phrase))
 assert.ok(infoCheck({...q,status:'running'}).includes('缺少开工时间'))
 const prior={...q,category:'设计',priority:'普通',agent:'previous',model:'previous-model',elapsed_seconds:990,step:'previous-step',tokens:{total:990}}
 const fresh={...ctx.fixture[2],model:undefined,started_at:'2026-06-01T05:01:00Z'}
@@ -269,13 +310,14 @@ console.log('PASS: explicit task metadata only, assignment separation, model iso
    if(!principal)return new Response(null,{status:401})
    if(principal!=='allowed')return new Response(null,{status:403})
    const headers={'oai-authenticated-user-id':'fixture-owner','Content-Type':'application/json'}
+   if(operation==='roster')return worker.fetch(new Request(origin+'/api/roster',{method:'POST',headers,body:'{}'}),{DB})
    if(operation==='state')return worker.fetch(new Request(origin+'/api/state',{headers}),{DB})
    const params={name:operation,arguments:operation==='hq_report'?event:{task_id:event.task_id}}
    const body=JSON.stringify({jsonrpc:'2.0',id:92,method:'tools/call',params})
    return worker.fetch(new Request(origin+'/mcp',{method:'POST',headers,body}),{DB})
  }
  for(const origin of origins){
-   for(const op of ['state','hq_status','hq_report']){
+   for(const op of ['state','roster','hq_status','hq_report']){
      assert.equal((await mockSite(origin,null,op)).status,401)
      assert.equal((await mockSite(origin,'not-allowed',op)).status,403)
    }
@@ -292,10 +334,220 @@ console.log('PASS: explicit task metadata only, assignment separation, model iso
  }
  console.log('PASS: simulated gateway contract only, two hostnames and one private database; no hosted sign-in tested')
 }
+{
+  const owner='fixture-timing'
+  const event=(n,status,opts={})=>({agent:'Sample',title:'Test',report_id:'r'+n,task_id:'walk',status,occurred_at:'2026-01-01T00:'+String(n).padStart(2,'0')+':00Z',...opts})
+  const submit=(...args)=>call('hq_report',event(...args),owner)
+  const read=async()=>(await call('hq_status',{task_id:'walk'},owner)).reports[0]
+  const state=async()=>await (await http('/api/state','GET',undefined,owner)).json()
+  assert.ok((await submit(0,'queued',{start_event:'started'})).error)
+  assert.ok((await submit(1,'queued')).ok)
+  assert.ok((await submit(2,'running')).ok)
+  assert.equal((await read()).started_at,undefined)
+  assert.ok((await submit(3,'running',{phase:'a',start_event:'started'})).ok)
+  assert.ok((await submit(3,'running',{phase:'a',start_event:'started'})).duplicate)
+  for(let n=4;n<=10;n++)assert.ok((await submit(n,n===10?'blocked':'running',{phase:'a'})).ok)
+  assert.equal((await read()).started_at,'2026-01-01T00:03:00.000Z')
+  assert.equal((await state()).reports[0].started_at,(await read()).started_at)
+  assert.equal((await state()).reports.at(-1).started_at,undefined)
+  assert.ok((await submit(11,'completed',{phase:'a'})).ok)
+  assert.equal((await read()).started_at,'2026-01-01T00:03:00.000Z')
+  assert.ok((await submit(12,'running',{phase:'a'})).ok)
+  assert.equal((await read()).started_at,undefined)
+  assert.ok((await submit(13,'running',{phase:'a',start_event:'started'})).ok)
+  assert.ok((await submit(14,'running',{phase:'b'})).ok)
+  assert.equal((await read()).started_at,undefined)
+  assert.ok((await submit(15,'running',{phase:'b',start_event:'started'})).ok)
+  assert.ok((await submit(16,'running',{phase:'b',agent:'Other'})).ok)
+  assert.equal((await read()).started_at,undefined)
+  assert.ok((await submit(17,'running',{phase:'b',started_at:'2026-01-02T00:00:00Z'})).error)
+  assert.ok((await submit(18,'queued',{phase:'b'})).ok)
+  assert.ok((await submit(19,'running',{phase:'b'})).ok)
+  assert.equal((await read()).started_at,undefined)
+  console.log('PASS: confirmed execution start, stable phase beyond four rows, no inferred start across restart, queue or reassignment')
+  const u={task_id:'walk',usage_id:'u1',authorization:'approved_task_summary',source:'external_estimate',as_of:'2026-01-01T01:00:00Z',tokens:{input:12,cached:0,total:null}}
+  const push=(changes={},who=owner)=>call('hq_usage',{...u,...changes},who)
+  const uRead=async()=>(await call('hq_status',{task_id:'walk'},owner)).external_usage
+  for(const who of [null,'stranger'])assert.ok((await push({},who)).error)
+  for(const wrong of [{task_id:'no-task'},{as_of:'2099-01-01T01:00:00Z'},{authorization:'none'},{tokens:{}},{tokens:{total:null}},{source:'official'},{raw:'denied'},{tokens:{cached:-1}},{tokens:{reasoning:1.5}},{tokens:{input:1e16}},{tokens:{output:'1'}},{tokens:{total:5,other:4}}])assert.ok((await push(wrong)).error)
+  const startState=await state()
+  assert.equal(await uRead(),null)
+  assert.equal((await push()).duplicate,false)
+  assert.equal((await push()).duplicate,true)
+  assert.equal((await uRead()).tokens.total,null)
+  assert.equal((await uRead()).tokens.cached,0)
+  assert.notEqual((await state()).revision,startState.revision)
+  const newer={usage_id:'u2',as_of:'2026-01-01T02:00:00Z',tokens:{input:10,output:0,reasoning:null,cached:0,total:10}}
+  assert.ok((await push(newer)).error)
+  assert.equal((await push({...newer,source:'external_record'})).duplicate,false)
+  assert.ok((await push({usage_id:'stale'})).error)
+  assert.ok((await push({...newer,source:'external_record',tokens:{total:5}})).error)
+  assert.ok((await push({usage_id:'u3',as_of:'2026-01-01T03:00:00Z'})).error)
+  assert.equal((await push()).duplicate,true)
+  assert.equal((await uRead()).usage_id,'u2')
+  assert.equal((await state()).external_usage.length,1)
+  assert.deepEqual((await state()).reports,startState.reports)
+  assert.equal((await call('hq_status',{task_id:'walk'},'stranger')).external_usage,null)
+  assert.equal((await (await http('/api/state','GET',undefined,'stranger')).json()).external_usage.length,0)
+  ctx.usageFixture=await uRead()
+  console.log('PASS: authorized cumulative import, no cross-owner access or task mutation, unknown vs zero, duplicate/stale/conflict controls')
+}
+
+{
+  const {pushUsage}=await import('../examples/push-usage.mjs')
+  const owner='producer-owner'
+  const example={
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "tools/call",
+  "params": {
+    "name": "hq_usage",
+    "arguments": {
+      "usage_id": "map-totals-01",
+      "task_id": "map-study",
+      "authorization": "approved_task_summary",
+      "source": "external_record",
+      "as_of": "2026-01-01T01:00:00Z",
+      "tokens": {
+        "input": 250,
+        "output": 102,
+        "reasoning": null,
+        "cached": 0,
+        "total": 352
+      }
+    }
+  }
+}
+  const input=example.params.arguments
+  const approved='map-study'
+  const seen=[]
+  const client=async params=>{seen.push(params.name);return (await rpc('tools/call',params,owner)).result}
+  await assert.rejects(pushUsage(client,'unapproved',input))
+  await assert.rejects(pushUsage(client,approved,{...input,raw:'prohibited'}))
+  await assert.rejects(pushUsage(client,approved,{...input,tokens:{notSupported:0}}))
+  assert.equal(seen.length,0)
+  await assert.rejects(pushUsage(client,approved,input))
+  assert.equal((await call('hq_report',{agent:'Ivy',task_id:approved,title:'Sketch',status:'running',
+    report_id:'map-start',occurred_at:'2026-01-01T00:00:00Z',start_event:'started'},owner)).ok,true)
+  seen.length=0
+  const receipt=await pushUsage(client,approved,input)
+  assert.deepEqual(receipt,{ok:true,duplicate:false,usage_id:input.usage_id,task_id:approved,as_of:'2026-01-01T01:00:00.000Z'})
+  assert.deepEqual(seen,['hq_usage','hq_status'])
+  assert.equal((await pushUsage(client,approved,input)).duplicate,true)
+  const view=await(await http('/api/state','GET',undefined,owner)).json()
+  assert.equal(view.external_usage.length,1)
+  assert.equal(view.reports.length,1)
+  assert.equal(view.external_usage[0].tokens.total,352)
+  assert.equal(view.external_usage[0].tokens.cached,0)
+  assert.equal(view.external_usage[0].tokens.reasoning,null)
+  const update={...input,usage_id:'map-totals-02',as_of:'2026-01-01T01:03:00Z',tokens:{...input.tokens,total:372,output:122}}
+  assert.equal((await pushUsage(client,approved,update)).duplicate,false)
+  await assert.rejects(pushUsage(client,approved,input),/Not the latest/)
+  assert.equal((await(await http('/api/state','GET',undefined,owner)).json()).external_usage[0].tokens.total,372)
+  console.log('PASS: producer adapter -> MCP -> persistent store -> read-back -> webpage state, synthetic authorization only')
+}
+{
+  const owner='names-fixture',reserved='dot-hq-roster',headers={'origin':endpoint,'sec-fetch-site':'same-origin','x-dot-hq-action':'save-roster'}
+  const get=async(who=owner)=>call('hq_status',{task_id:reserved},who)
+  const page=async()=>(await http('/api/state','GET',undefined,owner)).json()
+  const post=(data,who=owner,h={})=>http('/api/roster','POST',JSON.stringify(data),who,{...headers,...h})
+  const read=await get()
+  assert.deepEqual(Object.keys(read),['task_id','roster'])
+  const initial=read.roster
+  const stable=Array.from({length:6},(_,i)=>'dots'+(i+1))
+  assert.deepEqual(initial,{revision:0,entries:stable.map(slot=>({slot,name:slot}))})
+  assert.ok((await get(null)).error)
+  assert.ok((await call('hq_report',{...report,task_id:reserved},owner)).error)
+  assert.equal((await post(initial,null)).status,401)
+  for(const bad of [{'origin':'https://other.invalid'},{'sec-fetch-site':'cross-site'},{'x-dot-hq-action':'wrong'}])
+    assert.equal((await post(initial,owner,bad)).status,403)
+  assert.equal((await post(initial,owner,{'Content-Type':'text/plain'})).status,415)
+  assert.equal((await http('/api/roster','GET',undefined,owner)).status,405)
+  const rename=(name,i=1,data=initial)=>({...data,entries:data.entries.map((e,k)=>k===i?{...e,name}:e)})
+  const incoming={...report,agent:'Mango'}
+  assert.ok((await call('hq_report',incoming,owner)).ok)
+  for(const name of ['DOT','主Dot','主管','ROOT','dots7','dots1','ＤｏＴｓ６','worker-1','system','Boss','-invalid','0123','a\u200bb','x\n','x y','X'.repeat(17),'<b>','mango',true,null])
+    assert.equal((await post(rename(name))).status,400,'blocked reserved/unsafe')
+  const edits=rename('　ｍｉｙａ　')
+  for(const bad of [rename('MIYA',0,edits),{...edits,owner:'other'},{...edits,entries:edits.entries.slice(1)},
+    {...edits,entries:edits.entries.map((e,i)=>i?e:{slot:'dots7',name:'First'})},
+    {...edits,entries:edits.entries.map((e,i)=>i?e:{...e,thread:'invalid'})}])
+    assert.equal((await post(bad)).status,400)
+  const before=await page()
+  assert.deepEqual(before.roster,initial)
+  const response=await post(edits)
+  assert.equal(response.status,200)
+  const edited=(await response.json()).roster
+  assert.deepEqual(edited,{...rename('miya'),revision:1})
+  assert.deepEqual((await get()).roster,edited)
+  assert.deepEqual((await get('another')).roster,initial)
+  assert.equal((await post(edits)).status,409)
+  const after=await page()
+  assert.deepEqual(after.roster,edited)
+  assert.deepEqual(after.reports,before.reports)
+  assert.notEqual(after.revision,before.revision)
+  assert.equal((await call('hq_status',{},owner)).roster,undefined)
+  assert.equal((await call('hq_status',{task_id:incoming.task_id},owner)).roster,undefined)
+  const reset=await post(rename('',1,edited))
+  assert.equal(reset.status,200)
+  assert.deepEqual((await get()).roster,{...initial,revision:2})
+  const simultaneous=await Promise.all([post({...rename('星仔'),revision:2}),post({...rename('Moon'),revision:2})])
+  assert.deepEqual(simultaneous.map(v=>v.status).sort(),[200,409])
+  ctx.testRoster=edited
+  console.log('PASS: owner roster, isolated hq_status, scoped POST/CSRF, six stable keys, reserved/duplicate/legacy names, revision and reset')
+}
+{
+  const uiOwner='editor-fixture',id='dot-hq-roster'
+  ctx.beforeNames=(await call('hq_status',{task_id:id},uiOwner)).roster
+  ctx.fetch=async (path,options)=>{
+    assert.equal(path,'/api/roster')
+    assert.equal(options.credentials,'same-origin')
+    assert.equal(options.redirect,'error')
+    return http(path,options.method,options.body,uiOwner,{...options.headers,origin:endpoint,'sec-fetch-site':'same-origin'})
+  }
+  run("view='office';demo=false;loaded=true;fault=false;roster=beforeNames;raw=[{...fixture[2],agent:'dots2'}];render();editNames()")
+  ctx.beforeNames.entries.forEach(({name},i)=>{element('#alias-'+i).value=name})
+  element('#alias-1').value='miya'
+  await run('saveNames()')
+  const verified=(await call('hq_status',{task_id:id},uiOwner)).roster
+  assert.equal(verified.entries[1].name,'miya')
+  assert.equal(run('roster.revision'),1)
+  assert.ok(officePart().includes('miya'))
+  assert.ok(element('#detail').innerHTML.includes('已保存'))
+  const screen=await(await http('/api/state','GET',undefined,uiOwner)).json()
+  assert.deepEqual(screen.roster,verified)
+  assert.deepEqual(screen.reports,[])
+  element('#alias-1').value='Dot'
+  await run('saveNames()')
+  assert.ok(element('#rosterResult').textContent.includes('保留'))
+  assert.equal(run('roster.revision'),1)
+  element('#alias-1').value='dots2'
+  await run('saveNames()')
+  assert.equal((await call('hq_status',{task_id:id},uiOwner)).roster.entries[1].name,'dots2')
+  // Synthetic representation of the lead's decision rules only. No dispatcher.
+  const decide=(source,name,roster,privateSlots)=>{
+    if(source!=='owner'||!name||!roster||!privateSlots)return 'clarify'
+    const norm=s=>s.normalize('NFKC').trim().toLowerCase()
+    const matches=roster.entries.filter(e=>norm(e.name)===norm(name)||e.slot===norm(name))
+    if(matches.length!==1)return 'clarify'
+    const slot=matches[0].slot,worker=privateSlots.get(slot)
+    return worker?.available&&worker?.rightModel&&!worker?.busy?slot:'clarify'
+  }
+  const eligible=new Map([['dots2',{available:true,rightModel:true,busy:false}]])
+  assert.equal(decide('owner','Miya',verified,eligible),'dots2')
+  for(const invalid of ['mi','miya2','let miya','Dot','dots7'])assert.equal(decide('owner',invalid,verified,eligible),'clarify')
+  assert.equal(decide('report','miya',verified,eligible),'clarify')
+  assert.equal(decide('owner','miya',ctx.beforeNames,eligible),'clarify')
+  for(const mismatch of [{busy:true},{rightModel:false},{available:false}]){
+    const candidates=new Map([['dots2',{...eligible.get('dots2'),...mismatch}]])
+    assert.equal(decide('owner','miya',verified,candidates),'clarify')
+  }
+  console.log('PASS: synthetic browser save -> Worker -> D1-compatible DB -> owner-only roster read -> reset; dispatch rules simulated, no live dispatch')
+}
 db.close()
 
 // Synthetic, report-local configuration without inference or editing the source.
-const label='Model A · High（派活指定）'
+const label='Model A High'
 const configReport={...q,status:'running',summary:'整理样例。派活配置：Model A / High（非实测）'}
 ctx.cfg=configReport
 run("raw=[cfg];view='office';reset();render()")
@@ -307,13 +559,13 @@ run("view='control';render()")
 assert.ok(element('#results').innerHTML.includes(label))
 run("showDetail('task-a')")
 assert.ok(element('#detail').innerHTML.includes(label))
-for(const summary of ['派活配置：Model A / High','派活配置：<b>test</b>（非实测）','默认 Model A / High','上次派活配置：Other（非实测）','派活配置：X（非实测）；派活配置：Y（非实测）','派活配置：未知（非实测）',null]){
+for(const summary of ['派活配置：<b>test</b>（非实测）','默认 Model A / High','上次派活配置：Other（非实测）','派活配置：X（非实测）；派活配置：Y（非实测）','派活配置：未知（非实测）',null]){
   const missing=infoCheck({...configReport,agent:'new',summary},[configReport])
-  assert.ok(missing.includes('未记录派活配置')&&!missing.includes(label))
+  assert.ok(missing.includes('模型未记录')&&!missing.includes(label))
 }
-assert.ok(infoCheck({...q,summary:'派活配置: Model Z / Extra High (非实测)。'}).includes('Model Z · Extra High（派活指定）'))
+assert.ok(infoCheck({...q,summary:'派活配置: Model Z / Extra High (非实测)。'}).includes('Model Z Extra High'))
 const verified=infoCheck({...configReport,model:'Verified sample'})
-assert.ok(verified.includes('Verified sample（执行上报）')&&!verified.includes(label))
+assert.ok(verified.includes('Verified sample')&&!verified.includes(label))
 console.log('PASS: explicit dispatch labels on office, accessible names, roster, task list and details; precedence, no inference, no cross-report inheritance')
 
 const noChinese=markup=>assert.equal(/[\u3400-\u9fff]/u.test(markup),false,markup.slice(0,120))
@@ -340,12 +592,106 @@ run("loaded=true;fault=false;raw=[];render()")
 assert.match(element('#page').innerHTML,/No reports yet/)
 run("view='control';raw=[{...fixture[2],agent:'Unknown owner',status:'unknown',title:'用户内容 <x>',model:null}];render()")
 assert.match(element('#results').innerHTML,/用户内容 &lt;x&gt;/)
-assert.match(element('#results').innerHTML,/No assignment recorded/)
+assert.match(element('#results').innerHTML,/Model not recorded/)
 assert.match(element('#results').innerHTML,/Unknown/)
 run("lang=applyLanguage(globalThis,'zh-CN',true);render()")
 assert.match(element('#results').innerHTML,/用户内容 &lt;x&gt;/)
-assert.match(element('#results').innerHTML,/未记录派活配置/)
+assert.match(element('#results').innerHTML,/模型未记录/)
 assert.equal(run('localePreference(globalThis)'),'zh-CN')
 assert.ok(run("Object.values(I18N).every(row=>row.length===2 && row.every(Boolean))"))
 console.log('PASS: both UI languages, all five demo details, office, task cards, history, empty/error, unknown, language preference and verbatim user content')
 
+
+for(const status of ['running','waiting','blocked','completed','unknown']){
+  assert.match(infoCheck({...q,status}),/开始时间<\/dt><dd>未记录/)
+  assert.doesNotMatch(infoCheck({...q,status}),/待开工/)
+}
+run("demo=false;externalUsage.set(usageFixture.task_id,usageFixture)")
+assert.match(run("tokenInfo({task_id:'walk',tokens:{total:8}})"),/任务报告.*<dd>8.*外部记录.*<dd>10.*不是官方计费/)
+assert.doesNotMatch(run("tokenInfo({task_id:'walk',tokens:{total:8}})"),/<dd>18/)
+assert.match(run("tokenInfo({task_id:'else'})"),/暂无外部用量/)
+assert.doesNotMatch(run("demo=true;tokenInfo({task_id:'walk'})"),/外部记录/)
+assert.match(run("demo=false;usageFixture.source='external_estimate';tokenInfo({task_id:'walk'})"),/外部估算/)
+
+assert.match(run("lang='en';tokenInfo({task_id:'walk'})"),/External estimate.*not official billing/)
+run("lang='zh-CN'")
+console.log('PASS: independent external figures, no double count, demo isolation, no fake pending state')
+
+{
+  const six=Array.from({length:6},(_,i)=>snapshot('seat-'+(i+1),'dots'+(i+1),'2'+i,'running'))
+  ctx.slotRows=[...six,snapshot('archive','dots2','00','completed'),snapshot('legacy','dots7','01','completed')]
+  run("roster=testRoster;demo=false;view='office';reset();raw=slotRows;render()")
+  assert.equal(seatedNames(),'Dot,dots1,dots2,dots3,dots4,dots5,dots6')
+  for(const region of deskRegions()){
+    assert.ok(region.includes('miya')&&!region.includes('dots7'))
+    assert.ok(region.includes('dots6')&&!region.includes('1 desk'))
+  }
+  assert.ok(officePart().includes('aria-label="miya · Example seat-2'))
+  assert.match(element('#page').innerHTML,/编辑名字/)
+  run('editNames()')
+  assert.match(element('#detail').innerHTML,/value="miya"/)
+  assert.equal((element('#detail').innerHTML.match(/data-restore=/g)||[]).length,6)
+  run("lang='en';editNames()")
+  assert.match(element('#detail').innerHTML,/Save names/)
+  run("raw=[slotRows[5],slotRows[1]];render()")
+  assert.equal(run('visible[6].agent'),'dots6')
+  assert.equal(run('visible[1]'),undefined)
+  assert.equal(run('visible[2].agent'),'dots2')
+  run("raw=slotRows;view='control';query='miya';render()")
+  assert.match(element('#results').innerHTML,/Example seat-2/)
+  assert.doesNotMatch(element('#results').innerHTML,/Example archive/)
+  run("showDetail('seat-2')")
+  assert.match(element('#detail').innerHTML,/miya · dots2/)
+  run("showDetail('archive')")
+  assert.doesNotMatch(element('#detail').innerHTML,/miya/)
+  run("view='history';reset();render()")
+  assert.doesNotMatch(element('#results').innerHTML,/miya/)
+  assert.match(element('#results').innerHTML,/dots7/)
+  run("view='office';demo=true;render()")
+  assert.doesNotMatch(element('#page').innerHTML,/miya|Edit names/)
+  run("demo=false;roster=null;raw=[];lang='zh-CN';render()")
+  assert.equal(seatedNames(),'Dot')
+  console.log('PASS: active labels by exact slot, current-task search and accessibility; original history and demos untouched')
+}
+for(const summary of ['派活配置：Model A / High（非实测）','派活配置：Model A / High','Dispatch configuration: Model A / High (not measured).','Dispatch configuration: Model A / High']){
+  ctx.mark={...ctx.cfg,summary:'目标。'+summary}
+  for(const ui of ['zh-CN','en']){
+    ctx.locale=ui
+    run("lang=locale;view='office';raw=[mark];reset();render()")
+    assert.ok(officePart().includes('Model A High'))
+    assert.equal(run('uiSummary(mark)'),'目标。')
+    run("view='control';render();showDetail('task-a')")
+    for(const part of [element('#detail').innerHTML,element('#results').innerHTML]){
+      assert.match(part,/Model A High/)
+      assert.doesNotMatch(part,/非实测|not measured|派活指定|执行上报|assigned model|runtime model|reported execution|\(assigned\)|派活配置|Dispatch configuration/i)
+    }
+    assert.equal(run("modelLabel({...mark,model:'Runtime A'})"),'Runtime A')
+    assert.equal(ctx.mark.summary,'目标。'+summary)
+  }
+}
+for(const phrase of ['本段讲解非实测数据。','not measured in this study','以前派活配置：Model A（非实测）','目标为非实测，待核实']){
+  ctx.plain={summary:phrase}
+  assert.equal(run('uiSummary(plain)'),phrase)
+}
+console.log('PASS: legacy, untagged and runtime models, missing values and ordinary summary text without model badges')
+
+ctx.frontDesk=Array.from({length:6},(_,i)=>({...snapshot('label-'+(i+1),'dots'+(i+1),'2'+i,i===1?'waiting':'running'),summary:'派活配置：Example-6.3 / High（非实测）',title:'Sample title '+(i+1)}))
+for(const locale of ['zh-CN','en']){
+  ctx.locale=locale
+  run("lang=locale;raw=frontDesk;demo=false;view='office';roster=testRoster;reset();render()")
+  const [labels,cards]=deskRegions()
+  for(const content of [labels,cards]){
+    for(let i=1;i<=6;i++){
+      const name=i===2?'miya':'dots'+i
+      const entry=content.split('data-person="dots'+i+'"')[1].split('</button>')[0]
+      assert.match(entry,/title=".*Example-6.3 High.*"/)
+      assert.match(entry,/aria-label=".*Sample title/)
+      const face=entry.slice(entry.indexOf('>')+1)
+      assert.ok(face.includes('>'+name+'</strong> <span class="model cut">Example-6.3 High</span></span>'))
+      assert.ok(face.includes('class="job cut">Sample title '+i+'</span>'))
+      assert.ok(face.indexOf('Example-6.3 High')<face.indexOf('Sample title'))
+      assert.doesNotMatch(face,/任务：|派活指定|非实测|not measured|1 desk|1 个工位|模型：/)
+    }
+  }
+}
+console.log('PASS: six bilingual two-line desk signs and worker cards: name + model, then task; full accessible names')

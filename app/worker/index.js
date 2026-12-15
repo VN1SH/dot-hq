@@ -1,7 +1,7 @@
 /*
  * Dot HQ private Site. This module is bundled by scripts/bundle.mjs.
  * Only Sites-authenticated tools/call can store a task report.
- * Browser state is read-only, separately scoped to the viewer's Site identity.
+ * Report state is read-only in the browser. Owners may edit only their own names.
  */
 const HEADERS={
   'Cache-Control':'private, no-store, max-age=0',
@@ -21,6 +21,15 @@ const array=(items,maxItems)=>({type:'array',items,maxItems})
 const idField={...text(64,'Short, locally chosen alias, never a session ID or private reference.'),pattern:'^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$'}
 const dateField={...text(35,'ISO 8601 timestamp with an explicit time zone.'),format:'date-time'}
 const taskStatus=['running','queued','waiting','blocked','completed','failed','cancelled','unknown']
+const tokenFields=['input','output','reasoning','cached','total']
+const counts=object(Object.fromEntries(tokenFields.map(k=>[k,optional(integer(1000000000000))])))
+const usageSchema=object({
+  usage_id:idField,task_id:idField,
+  authorization:{type:'string',enum:['approved_task_summary'],description:'Only with explicit permission to import the selected task-level totals.'},
+  source:{type:'string',enum:['external_record','external_estimate']},
+  as_of:{...dateField,description:'Actual cutoff of the task-wide cumulative figures. Not a report or dispatch time.'},
+  tokens:counts
+},['usage_id','task_id','authorization','source','as_of','tokens'])
 const reportSchema=object({
   report_id:{...idField,description:'Unique event alias. Retry identically; use a new alias for each changed snapshot.'},
   task_id:idField,agent:text(28,'Short agent alias. Use Dot for the main coordinator.'),
@@ -29,17 +38,20 @@ const reportSchema=object({
   status:{type:'string',enum:taskStatus},occurred_at:dateField,
   step:optional(text(180,'Current step in plain language.')),summary:optional(text(380,'Sanitized public-facing result or blocker, not raw conversation text.')),
   model:optional(text(60,'Actual, verified model only; do not infer it.')),
-  progress:optional(integer(100)),created_at:optional(dateField),started_at:optional(dateField),finished_at:optional(dateField),
+  progress:optional(integer(100)),created_at:optional(dateField),started_at:optional({...dateField,description:'Confirmed execution start only. Preserve it through one continuous phase. Never use assignment or ordinary status times.'}),
+  start_event:optional({type:'string',enum:['started'],description:'Only when this exact running event marks the actual start. Saves occurred_at as started_at. Otherwise omit.'}),
+  phase:optional({...idField,description:'Local execution-phase alias. Change on restart or reassignment; keep unchanged on progress.'}),finished_at:optional(dateField),
   elapsed_seconds:optional(integer(315360000)),priority:optional(text(24,'Reported priority.')),category:optional(text(32,'Reported category.')),
   done:optional(array(text(120,'Completed step.'),6)),next:optional(array(text(120,'Planned next step.'),6)),
-  tokens:optional(object(Object.fromEntries(['input','output','reasoning','cached','total'].map(k=>[k,optional(integer(1000000000000))])))),
+  tokens:optional(counts),
   tools:optional(array(object({name:text(42,'Tool display name only; do not include arguments.'),count:integer(1000000)},['name','count']),8)),
   files:optional(array(object({name:text(90,'Safe file display name, not a path.'),url:optional(text(240,'Optional trusted ChatGPT Library link or a local task anchor only.'))},['name']),8))
 },['report_id','task_id','agent','title','status','occurred_at'])
 const readSchema=object({task_id:{...idField,description:'Optional short task alias to read its most recent snapshots.'}})
 const TOOLS=[
- {name:'hq_status',title:'View reports · 查看汇报',description:'Read only the signed-in viewer’s voluntarily reported snapshots. No session or device access. Without task_id, returns the latest summary for up to 30 tasks.',inputSchema:readSchema,annotations:{readOnlyHint:true,openWorldHint:false,destructiveHint:false}},
- {name:'hq_report',title:'Report task · 提交快照',description:'Append one authorized, sanitized snapshot to your private Dot HQ. Include only volunteered data, not raw prompts, session IDs, logs, secrets, account details, or guessed token counts. Use a stable task alias and new report_id per snapshot. All optional fields describe this snapshot only. Exact retries are idempotent.',inputSchema:reportSchema,annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false}}
+ {name:'hq_status',title:'View reports · 查看汇报',description:'Read only the signed-in viewer’s voluntarily reported snapshots. No session or device access. Use the reserved task_id dot-hq-roster to read only the six owner-chosen names. Without task_id, returns up to 30 task summaries.',inputSchema:readSchema,annotations:{readOnlyHint:true,openWorldHint:false,destructiveHint:false}},
+ {name:'hq_report',title:'Report task · 提交快照',description:'Append one authorized, sanitized snapshot to your private Dot HQ. Include only volunteered data, not raw prompts, session IDs, logs, secrets, account details, or guessed token counts. Use a stable task alias and new report_id per snapshot. All optional fields describe this snapshot only. Exact retries are idempotent.',inputSchema:reportSchema,annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false}},
+ {name:'hq_usage',title:'Import authorized totals · 导入授权汇总',description:'Only on explicit user request, save a sanitized cumulative token snapshot for an existing private task. Only authorized external records or estimates. No raw data, account totals, automatic reads or billing. Never add to task reports. Use hq_status(task_id) to verify external_usage.',inputSchema:usageSchema,annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false}}
 ]
 const encoder=new TextEncoder()
 const isObj=v=>v!==null&&typeof v==='object'&&!Array.isArray(v)
@@ -92,7 +104,16 @@ async function scope(request){
   return [...bytes].map(b=>b.toString(16).padStart(2,'0')).join('')
 }
 async function insert(db,owner,report){
+  check(report.task_id!==rosterKey,'Reserved task alias.')
   check(report.parent!==report.agent,'An agent cannot be its own parent.')
+  if(report.start_event==='started'){
+    check(report.status==='running'&&(!report.started_at||report.started_at===report.occurred_at),'A start event must be the confirmed execution start.')
+    report.started_at=report.occurred_at
+  }
+  if(report.started_at){
+    check(!['queued','unknown'].includes(report.status)&&report.started_at<=report.occurred_at&&
+      (!report.created_at||report.started_at>=report.created_at)&&(!report.finished_at||report.started_at<=report.finished_at),'Invalid execution start.')
+  }
   const payload=JSON.stringify(report)
   check(encoder.encode(payload).length<=6400,'Snapshot too large; summarize it.')
   const [write,verify]=await db.batch([
@@ -103,10 +124,108 @@ async function insert(db,owner,report){
   check(verify.results[0].payload===payload,'Conflicting report_id. Use a new report_id for changed data.')
   return {ok:true,duplicate:write.meta.changes===0,task_id:report.task_id,report_id:report.report_id,status:report.status,occurred_at:report.occurred_at}
 }
+// This is a separate, opt-in ledger. No direct browser writes or outbound requests.
+// A retry cannot move the cutoff backwards or replace the same cutoff.
+async function importUsage(db,owner,data){
+  const t=data.tokens
+  check(tokenFields.some(k=>t[k]!=null),'At least one supplied count is required.')
+  check(Date.parse(data.as_of)<=Date.now()+60000,'The cutoff cannot be in the future.')
+  const payload=JSON.stringify(data)
+  const checks=tokenFields.map(k=>"(? IS NOT NULL AND ? >= json_extract(prev.payload,'$.tokens."+k+"') OR json_extract(prev.payload,'$.tokens."+k+"') IS NULL)").join(' AND ')
+  const values=tokenFields.flatMap(k=>[t[k]??null,t[k]??null])
+  const sql="INSERT INTO hq_external_usage(owner_key,usage_id,task_id,as_of,payload) SELECT ?,?,?,?,? "+
+    "WHERE EXISTS(SELECT 1 FROM hq_reports WHERE owner_key=? AND task_id=? AND occurred_at<=?) "+
+    "AND NOT EXISTS(SELECT 1 FROM (SELECT as_of,payload FROM hq_external_usage WHERE owner_key=? AND task_id=? ORDER BY as_of DESC LIMIT 1) prev "+
+    "WHERE prev.as_of>=? OR (json_extract(prev.payload,'$.source')='external_record' AND ?='external_estimate') "+
+    "OR (json_extract(prev.payload,'$.source')=? AND NOT ("+checks+"))) ON CONFLICT DO NOTHING"
+  const [write,verify]=await db.batch([
+    db.prepare(sql).bind(owner,data.usage_id,data.task_id,data.as_of,payload,owner,data.task_id,data.as_of,owner,data.task_id,data.as_of,data.source,data.source,...values),
+    db.prepare('SELECT payload FROM hq_external_usage WHERE owner_key=? AND usage_id=?').bind(owner,data.usage_id)
+  ])
+  check(verify.results?.[0]?.payload===payload,'Unknown task, conflicting identifier, stale cutoff or decreasing cumulative values. Check hq_status.')
+  return {ok:true,duplicate:write.meta.changes===0,usage_id:data.usage_id,task_id:data.task_id,as_of:data.as_of}
+}
+// Resolve only from explicit evidence in the same continuous execution phase.
+// Never mutate immutable snapshots. Reassignment, a queued/unknown/terminal
+// record, or an explicit phase boundary stops the look-back, even beyond a page.
+const priorStart="(SELECT h.payload FROM hq_reports h WHERE h.owner_key=r.owner_key AND h.task_id=r.task_id "+
+  "AND (h.occurred_at<r.occurred_at OR (h.occurred_at=r.occurred_at AND h.seq<r.seq)) "+
+  "AND (json_extract(h.payload,'$.started_at') IS NOT NULL OR json_extract(h.payload,'$.status') NOT IN ('running','waiting','blocked') "+
+  "OR json_extract(h.payload,'$.agent') IS NOT json_extract(r.payload,'$.agent') OR json_extract(h.payload,'$.phase') IS NOT json_extract(r.payload,'$.phase') "+
+  "OR (json_extract(h.payload,'$.created_at') IS NOT NULL AND json_extract(r.payload,'$.created_at') IS NOT NULL AND json_extract(h.payload,'$.created_at')<>json_extract(r.payload,'$.created_at'))) "+
+  "ORDER BY h.occurred_at DESC,h.seq DESC LIMIT 1)"
+const extras=",CASE WHEN json_extract(r.payload,'$.started_at') IS NULL THEN "+priorStart+" END AS prior,"+
+  "(SELECT u.payload FROM hq_external_usage u WHERE u.owner_key=r.owner_key AND u.task_id=r.task_id ORDER BY u.as_of DESC LIMIT 1) AS usage"
+function projected(row){
+  const t=JSON.parse(row.payload)
+  if(t.status==='queued'){delete t.started_at;return t}
+  if(t.started_at||!row.prior||t.status==='unknown')return t
+  const p=JSON.parse(row.prior)
+  if(p.started_at&&p.agent===t.agent&&(p.phase??null)===(t.phase??null)&&['running','blocked','waiting'].includes(p.status)
+     &&(!p.created_at||!t.created_at||t.created_at===p.created_at)&&(!t.created_at||t.created_at<=p.started_at)
+     &&p.started_at<=p.occurred_at&&(!t.finished_at||p.started_at<=t.finished_at))t.started_at=p.started_at
+  return t
+}
+// Name labels never identify or provision a runtime worker. Only the Site's
+// authenticated owner edits their own roster, separately from task reports.
+const rosterKey='dot-hq-roster'
+const rosterSlots=Array.from({length:6},(_,i)=>'dots'+(i+1))
+const reservedName=/^(?:(?:dot|dots|worker|agent|assistant|lead|boss|supervisor|system|admin|owner|root|all|everyone|chatgpt|codex|openai|unknown|none|null|主管|主控|主代理|执行者|子代理|所有人|全部|系统|管理员|助手|未知|主dot|子dot)(?:[-_]?\d*)?)$/iu
+function cleanRoster(body){
+  check(isObj(body)&&Object.keys(body).length===2&&Number.isSafeInteger(body.revision)&&body.revision>=0&&Array.isArray(body.entries)&&body.entries.length===6,'invalid')
+  const names=new Set()
+  return body.entries.map((e,i)=>{
+    const slot=rosterSlots[i]
+    check(isObj(e)&&Object.keys(e).length===2&&e.slot===slot&&typeof e.name==='string'&&e.name.length<=64,'invalid')
+    check(!/[\u0000-\u001f\u007f-\u009f]/u.test(e.name),'invalid')
+    const name=e.name.normalize('NFKC').trim()||slot
+    check(/^[A-Za-z\u3400-\u4dbf\u4e00-\u9fff][A-Za-z0-9_\u3400-\u4dbf\u4e00-\u9fff-]{0,15}$/u.test(name)&&!sensitive.test(name),'invalid')
+    const key=name.toLowerCase()
+    check(name===slot||!reservedName.test(key),'reserved')
+    check(!names.has(key),'duplicate')
+    names.add(key)
+    return {slot,name}
+  })
+}
+async function readRoster(db,owner){
+  const {results}=await db.prepare('SELECT revision,payload FROM hq_roster WHERE owner_key=?').bind(owner).all()
+  const row=results[0]
+  if(!row)return {revision:0,entries:rosterSlots.map(slot=>({slot,name:slot}))}
+  const roster={revision:row.revision,entries:JSON.parse(row.payload)}
+  return {revision:row.revision,entries:cleanRoster(roster)}
+}
+async function editRoster(req,db){
+  if(req.method!=='POST')return send({error:'method'},405)
+  const owner=await scope(req)
+  if(!owner)return send({error:'unauthorized'},401)
+  if(req.headers.get('origin')!==new URL(req.url).origin||req.headers.get('sec-fetch-site')!=='same-origin'||
+    req.headers.get('x-dot-hq-action')!=='save-roster')return send({error:'forbidden'},403)
+  if(!/^application\/json(?:\s*;|$)/i.test(req.headers.get('content-type')||''))return send({error:'media'},415)
+  let doc,entries
+  try{doc=await body(req);entries=cleanRoster(doc)}
+  catch(e){return send({error:e instanceof Invalid&&['reserved','duplicate'].includes(e.message)?e.message:'invalid'},400)}
+  const custom=entries.filter(e=>e.name!==e.slot).map(e=>e.name.toLowerCase())
+  if(custom.length){
+    // Detect collisions only; do not export other workers or their tasks.
+    const query="SELECT 1 FROM hq_reports WHERE owner_key=? AND lower(trim(json_extract(payload,'$.agent'))) IN ("+custom.map(()=>'?').join(',')+") LIMIT 1"
+    const {results}=await db.prepare(query).bind(owner,...custom).all()
+    if(results.length)return send({error:'reserved'},400)
+  }
+  const payload=JSON.stringify(entries)
+  const write=doc.revision===0
+    ?db.prepare('INSERT INTO hq_roster(owner_key,revision,payload) VALUES(?,1,?) ON CONFLICT(owner_key) DO NOTHING').bind(owner,payload)
+    :db.prepare('UPDATE hq_roster SET revision=revision+1,payload=? WHERE owner_key=? AND revision=?').bind(payload,owner,doc.revision)
+  const [saved,read]=await db.batch([write,db.prepare('SELECT revision,payload FROM hq_roster WHERE owner_key=?').bind(owner)])
+  const row=read.results?.[0]
+  if(!saved.meta.changes||row?.payload!==payload||row.revision!==doc.revision+1)return send({error:'conflict'},409)
+  return send({roster:{revision:row.revision,entries}})
+}
 async function status(db,owner,args){
+  if(args.task_id===rosterKey)return {task_id:rosterKey,roster:await readRoster(db,owner)}
+
   if(args.task_id){
-    const {results}=await db.prepare('SELECT payload FROM hq_reports WHERE owner_key=? AND task_id=? ORDER BY occurred_at DESC, seq DESC LIMIT 4').bind(owner,args.task_id).all()
-    return {task_id:args.task_id,reports:results.map(row=>JSON.parse(row.payload)),limit:4}
+    const {results}=await db.prepare('SELECT r.payload'+extras+' FROM hq_reports r WHERE r.owner_key=? AND r.task_id=? ORDER BY r.occurred_at DESC,r.seq DESC LIMIT 4').bind(owner,args.task_id).all()
+    return {task_id:args.task_id,reports:results.map(projected),external_usage:results[0]?.usage?JSON.parse(results[0].usage):null,limit:4}
   }
   const {results}=await db.prepare('SELECT payload FROM (SELECT payload,occurred_at,seq,ROW_NUMBER() OVER (PARTITION BY task_id ORDER BY occurred_at DESC,seq DESC) AS n FROM hq_reports WHERE owner_key=?) WHERE n=1 ORDER BY occurred_at DESC,seq DESC LIMIT 31').bind(owner).all()
   return {more:results.length>30,tasks:results.slice(0,30).map(row=>{
@@ -117,8 +236,11 @@ async function status(db,owner,args){
 async function state(db,owner,url){
   const src=url.searchParams.get('offset')??'0'
   if(!/^(?:0|[1-9][0-9]{0,6})$/.test(src))return send({error:'Invalid pagination.'},400)
-  const {results}=await db.prepare('SELECT payload, MAX(seq) OVER() AS revision FROM hq_reports WHERE owner_key=? ORDER BY occurred_at DESC,seq DESC LIMIT 81 OFFSET ?').bind(owner,Number(src)).all()
-  return send({revision:results[0]?.revision??0,reports:results.slice(0,80).map(row=>JSON.parse(row.payload)),more:results.length>80})
+  const {results}=await db.prepare('SELECT r.payload, MAX(r.seq) OVER() AS revision,(SELECT MAX(seq) FROM hq_external_usage WHERE owner_key=?) AS usage_revision'+extras+' FROM hq_reports r WHERE r.owner_key=? ORDER BY r.occurred_at DESC,r.seq DESC LIMIT 81 OFFSET ?').bind(owner,owner,Number(src)).all()
+  const page=results.slice(0,80)
+  const external_usage=[...new Set(page.map(r=>r.usage).filter(Boolean))].map(s=>JSON.parse(s))
+  const roster=await readRoster(db,owner)
+  return send({roster,revision:[results[0]?.revision??0,results[0]?.usage_revision??0,roster.revision].join(':'),reports:page.map(projected),external_usage,more:results.length>80})
 }
 async function body(req){
   if(Number(req.headers.get('content-length'))>16384)throw new Invalid()
@@ -143,29 +265,31 @@ async function mcp(req,db){
   if(!isObj(msg)||msg.jsonrpc!=='2.0'||typeof msg.method!=='string')return rpcError(null,-32600,'Invalid Request')
   const {id=null,method,params}=msg
   if(!(id===null||typeof id==='string'&&id.length<=128||Number.isSafeInteger(id)))return rpcError(null,-32600,'Invalid id')
-  const serverInfo={name:'dot-hq',version:'1.0.0'}
+  const serverInfo={name:'dot-hq',version:'1.1.3'}
   if(method==='server/discover')return rpc(id,{supportedVersions:['2026-07-28'],capabilities:{tools:{}},serverInfo})
   if(method==='initialize')return rpc(id,{protocolVersion:'2026-07-28',capabilities:{tools:{}},serverInfo})
   if(method==='notifications/initialized')return new Response(null,{status:202,headers:HEADERS})
   if(method==='ping')return rpc(id,{})
   if(method==='tools/list')return rpc(id,{tools:TOOLS})
   if(method!=='tools/call')return rpcError(id,-32601,'Method not found')
-  if(!isObj(params)||!['hq_report','hq_status'].includes(params.name))return rpcError(id,-32602,'Unknown tool')
+  if(!isObj(params)||!['hq_report','hq_status','hq_usage'].includes(params.name))return rpcError(id,-32602,'Unknown tool')
   if(id===null)return rpcError(id,-32600,'Tool calls require a request id.')
   const owner=await scope(req)
   if(!owner)return tool(id,'Signed-in Site identity required.',true)
   try{
+    if(params.name==='hq_usage')return tool(id,await importUsage(db,owner,clean(params.arguments,usageSchema)))
     const write=params.name==='hq_report'
     const args=clean(params.arguments===undefined?{}:params.arguments,write?reportSchema:readSchema)
     return tool(id,write?await insert(db,owner,args):await status(db,owner,args))
   }catch(e){
-    return tool(id,e instanceof Invalid?e.message:'Report store unavailable. Verify with hq_status before retrying the same report_id.',true)
+    return tool(id,e instanceof Invalid?e.message:'Report store unavailable. Verify with hq_status before retrying with the same event alias.',true)
   }
 }
 export default {
   async fetch(request,env){
     try{
       const url=new URL(request.url)
+      if(url.pathname==='/api/roster')return await editRoster(request,env.DB)
       if(url.pathname==='/mcp')return await mcp(request,env.DB)
       if(request.method!=='GET'&&request.method!=='HEAD')return send({error:'Method not allowed.'},405)
       if(url.pathname==='/api/state'){
