@@ -635,6 +635,63 @@ console.log('PASS: explicit task metadata only, assignment separation, model iso
  assert.ok(page.reports.some(t=>t.report_id===pause.report_id&&t.resume_at))
  console.log('PASS: scheduled pause schema, owner isolation, exact legacy marker, no early or unconfirmed restart, fresh phase and timing, replay and history retention')
 }
+{
+ const owner='volume-fixture',other='volume-other'
+ const digest=name=>createHash('sha256').update(name).digest('hex')
+ const put=db.prepare('INSERT INTO hq_reports(owner_key,report_id,task_id,occurred_at,payload) VALUES (?,?,?,?,?)')
+ const total=4800
+ const first=Date.parse('2026-06-01T00:00:00Z')
+ const date=n=>new Date(first+n*1000).toISOString()
+ db.exec('BEGIN')
+ for(let n=0;n<total;n++){
+   const at=date(n),r={title:'Synthetic volume task',agent:'dots1',status:'running',phase:'measure',task_id:'large-feed',report_id:'bulk-'+n,occurred_at:at,...(n===0?{started_at:at}:{})}
+   put.run(digest(owner),r.report_id,r.task_id,at,JSON.stringify(r))
+ }
+ const another={title:'Unrelated owner',agent:'dots2',status:'completed',task_id:'separate',report_id:'unrelated',occurred_at:date(total)}
+ put.run(digest(other),another.report_id,another.task_id,another.occurred_at,JSON.stringify(another))
+ const usage={task_id:'large-feed',usage_id:'fixture-usage',as_of:date(total),source:'external_record',tokens:{input:93}}
+ db.prepare('INSERT INTO hq_external_usage(owner_key,task_id,usage_id,as_of,payload) VALUES (?,?,?,?,?)').run(digest(owner),usage.task_id,usage.usage_id,usage.as_of,JSON.stringify(usage))
+ db.exec('COMMIT')
+ const read=async(offset=0,who=owner)=>{
+   const response=await http('/api/state?offset='+offset,'GET',undefined,who)
+   assert.equal(response.status,200)
+   return response.json()
+ }
+ const [fresh,older,last,empty]=await Promise.all([read(),read(80),read(total-2),read(total)])
+ assert.ok(fresh.more&&older.more&&!last.more&&!empty.more)
+ assert.equal(fresh.reports.length,80)
+ assert.equal(fresh.reports[0].report_id,'bulk-'+(total-1))
+ assert.equal(older.reports[0].report_id,'bulk-'+(total-81))
+ assert.equal(last.reports.length,2)
+ for(const page of [fresh,older,last]){
+   assert.equal(page.revision,fresh.revision)
+   assert.ok(page.reports.every(t=>t.started_at===date(0)))
+   assert.deepEqual(page.external_usage,[usage])
+ }
+ assert.equal(empty.reports.length,0)
+ assert.equal(empty.revision,fresh.revision)
+ const isolated=await read(0,other)
+ assert.equal(isolated.reports[0].report_id,'unrelated');assert.equal(isolated.external_usage.length,0)
+ const degraded={prepare(src){
+   if(src.includes('SELECT task_id,payload FROM ('))return {bind:()=>({all(){throw Error('simulated D1 enrichment failure')}})}
+   return DB.prepare(src)
+ },batch(){throw Error('simulated D1 start lookup failure')}}
+ let partialResult, blocked
+ const errLog=console.error
+ try{
+   console.error=()=>{}
+   partialResult=await worker.fetch(new Request(endpoint+'/api/state',{headers:{'oai-authenticated-user-id':owner}}),{DB:degraded})
+   blocked=await worker.fetch(new Request(endpoint+'/api/state'),{DB:degraded})
+ } finally {console.error=errLog}
+ assert.equal(blocked.status,401)
+ assert.equal(partialResult.status,200)
+ const partial=await partialResult.json()
+ assert.equal(partial.partial,true)
+ assert.deepEqual(partial.reports.map(r=>r.report_id),fresh.reports.map(r=>r.report_id))
+ assert.equal(partial.external_usage.length,0)
+ assert.equal(partial.reports[0].started_at,undefined)
+ console.log('PASS: bounded state reads over 4,800 synthetic snapshots, correct pages/revisions/early start and usage, scoped owner and empty results')
+}
 db.close()
 
 // Synthetic, report-local configuration without inference or editing the source.
@@ -678,7 +735,10 @@ run('help()')
 noChinese(element('#detail').innerHTML)
 run("reset();demo=false;view='office';loaded=false;raw=[];fault=true;render()")
 for(const slot of ['#banner','#page','#stamp'])noChinese(element(slot).innerHTML)
+assert.match(element('#banner').innerHTML,/Reports are temporarily unavailable/)
+run('loginFault=true;render()')
 assert.match(element('#banner').innerHTML,/Could not load reports/)
+run('loginFault=false')
 run("loaded=true;fault=false;raw=[];render()")
 assert.match(element('#page').innerHTML,/No reports yet/)
 run("view='control';raw=[{...fixture[2],agent:'Unknown owner',status:'unknown',title:'用户内容 <x>',model:null}];render()")

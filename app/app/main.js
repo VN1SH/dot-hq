@@ -29,6 +29,7 @@ const bot=tone=>'<span class="avatar" style="--tone:'+tone+'"><svg width="25" he
 $('#help').innerHTML=icon('help',20)
 let view='office',demo=false,raw=[],tasks=[],events=[],members=[],onDuty=[],visible=[],colorMap=new Map(),floor=0,stopDraw=()=>{}
 let paused=matchMedia('(prefers-reduced-motion:reduce)').matches, focusTask=null, busy=false, fault=false, loaded=false,hasMore=false,offset=0,revision=0
+let partialData=false,loginFault=false
 let filter='all',query='',limit=35,redrawOnClose=false
 const now=()=>demo?Date.parse('2026-06-08T10:36:00Z'):Date.now()
 function fmt(value,mode='dateTime'){return uiDate(value,mode,lang)}
@@ -227,7 +228,7 @@ function showRoom(){
   const numFloors=floorCount()
   const n=tasks.length
   const emptyTitle=fault&&!demo?tr('errorTitle'):!loaded&&!demo?tr('loadingReports'):tr('emptyTitle')
-  const emptyCaption=fault&&!demo?tr('errorHint'):!loaded&&!demo?tr('soon'):tr('emptyHint')
+  const emptyCaption=fault&&!demo?tr(loginFault?'errorHint':'serviceHint'):!loaded&&!demo?tr('soon'):tr('emptyHint')
   const toolbar=(n?'<span class="counter">'+tr('reported')+' <b>'+n+'</b></span><span class="split"></span><span class="counter">'+tr('running')+' <b>'+tasks.filter(t=>t.status==='running').length+'</b></span>':'<span>'+(fault&&!demo?tr('noState'):!loaded&&!demo?tr('loadingShort'):tr('waitingFirst'))+'</span>')
   return '<div class="grid"><section class="panel room" aria-label="'+tr('panorama')+'"><div class="floor"><canvas width="480" height="414" aria-hidden="true"></canvas>'+visible.map(workerLabel).join('')+'</div><div class="desk-controls">'+toolbar+'<span class="spacer"></span>'+(numFloors>1?'<button id="floor" class="mini">'+tr('floor')+' '+(floor+1)+' / '+numFloors+'</button>':'')+'<button id="pause" class="mini" aria-label="'+(paused?tr('resume'):tr('pause'))+'" title="'+(paused?tr('resume'):tr('pause'))+'">'+icon(paused?'play':'pause')+'</button></div></section>'+
   '<section class="panel roster"><div class="head"><h2>'+tr('desks')+'</h2>'+(!demo&&roster&&!fault?'<button id="rename" class="link editNames">'+tr('rename')+'</button>':'')+'<span>'+(n?tr('deskRule'):fault&&!demo?tr('unknownState'):!loaded&&!demo?tr('loading'):tr('emptyView'))+'</span></div><div class="members"><div class="list">'+onDuty.map(memberCard).join('')+(!n?'<div class="empty"><strong>'+emptyTitle+'</strong><p>'+emptyCaption+'</p><button class="link" data-demo>'+tr('enterDemo')+'</button></div>':'')+'</div></div><div class="bottom"><button class="link" data-view="control">'+tr('showAll')+'</button></div></section></div>'+
@@ -269,7 +270,7 @@ function showResults(){
 }
 function stamp(){
   const t=events[0]
-  return (demo?'<span class="caution">'+tr('stampDay')+'</span>':(t?'<span title="'+fmt(t.occurred_at)+'">'+tr('lastUpdated')+' '+fmt(t.occurred_at,'short')+'</span>':'<span>'+(fault?tr('loadFailed'):loaded?tr('noUpdates'):tr('loadingShort'))+'</span>')+'<button class="icon" title="'+tr('refresh')+'" aria-label="'+tr('refresh')+'" id="refresh" '+(busy?'disabled':'')+'>'+icon('refresh')+'</button>')
+  return (!demo&&partialData?'<span class="caution">'+tr('partialFeed')+'</span>':'')+(demo?'<span class="caution">'+tr('stampDay')+'</span>':(t?'<span title="'+fmt(t.occurred_at)+'">'+tr('lastUpdated')+' '+fmt(t.occurred_at,'short')+'</span>':'<span>'+(fault?tr('loadFailed'):loaded?tr('noUpdates'):tr('loadingShort'))+'</span>')+'<button class="icon" title="'+tr('refresh')+'" aria-label="'+tr('refresh')+'" id="refresh" '+(busy?'disabled':'')+'>'+icon('refresh')+'</button>')
 }
 function render(){
   stopDraw()
@@ -290,7 +291,7 @@ function render(){
   $('#demo').setAttribute('aria-pressed',demo)
   $('#demo').textContent=demo?tr('exitDemo'):tr('demo')
   $('#banner').hidden=!(demo||fault||(!demo&&hasMore))
-  $('#banner').innerHTML=demo?'<div class="demo-tag">'+icon('help')+tr('demoTag')+'</div>':(fault?'<div class="problem"><span>'+(loaded?tr('errorStale'):tr('errorRead'))+'</span><button class="link" id="retry">'+tr('retry')+'</button></div>':'')+(hasMore?'<div class="demo-tag">'+tr('partial')+'<button class="link" data-older>'+tr('older')+'</button></div>':'')
+  $('#banner').innerHTML=demo?'<div class="demo-tag">'+icon('help')+tr('demoTag')+'</div>':(fault?'<div class="problem"><span>'+(loaded?tr('errorStale'):tr(loginFault?'errorRead':'serviceRead'))+'</span><button class="link" id="retry">'+tr('retry')+'</button></div>':'')+(hasMore?'<div class="demo-tag">'+tr('partial')+'<button class="link" data-older>'+tr('older')+'</button></div>':'')
   $('#heading').textContent=tr(view)
   $('#stamp').innerHTML=stamp()
   $('#page').innerHTML=view==='office'?showRoom():controls()
@@ -423,16 +424,18 @@ document.addEventListener('click',e=>{
 })
 async function refresh(older=false){
   if(busy||demo)return
-  busy=true
+  busy=true;loginFault=false
   const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),10000)
   const btn=$('#refresh')
   if(btn)btn.disabled=true
   try{
     const r=await fetch('/api/state'+(older?'?offset='+offset:''),{cache:'no-store',credentials:'same-origin',redirect:'error',signal:controller.signal})
-    if(!r.ok)throw Error()
+    if(!r.ok){loginFault=r.status===401;throw Error()}
+    loginFault=false
     const result=await r.json()
     if(!Array.isArray(result.reports)||typeof result.more!=='boolean')throw Error()
     const wasFault=fault
+    partialData=result.partial===true
     const same=loaded&&!older&&revision===result.revision&&!wasFault
     loaded=true;fault=false
     if(!same){

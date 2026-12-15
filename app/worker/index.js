@@ -241,6 +241,9 @@ function cleanRoster(body){
 async function readRoster(db,owner){
   const {results}=await db.prepare('SELECT revision,payload FROM hq_roster WHERE owner_key=?').bind(owner).all()
   const row=results[0]
+  return projectRoster(row)
+}
+function projectRoster(row){
   if(!row)return {revision:0,entries:rosterSlots.map(slot=>({slot,name:slot}))}
   const roster={revision:row.revision,entries:JSON.parse(row.payload)}
   return {revision:row.revision,entries:cleanRoster(roster)}
@@ -284,14 +287,78 @@ async function status(db,owner,args){
     return {task_id,report_id,title,agent,status,occurred_at,progress,...(parent?{parent}:{}),...(parent_task_id?{parent_task_id}:{}),...(wait_reason?{wait_reason}:{}),...(resume_at?{resume_at}:{})}
   })}
 }
+const priorStatement="SELECT h.payload FROM hq_reports h WHERE h.owner_key=? AND h.task_id=? "+
+  "AND (h.occurred_at<? OR (h.occurred_at=? AND h.seq<?)) "+
+  "AND CASE WHEN json_valid(h.payload) THEN ("+pauseJSON('h','h.payload')+
+  " OR json_extract(h.payload,'$.started_at') IS NOT NULL OR json_extract(h.payload,'$.status') NOT IN ('running','waiting','blocked') "+
+  "OR json_extract(h.payload,'$.agent') IS NOT ? OR json_extract(h.payload,'$.phase') IS NOT ? "+
+  "OR (json_extract(h.payload,'$.created_at') IS NOT NULL AND ? IS NOT NULL AND json_extract(h.payload,'$.created_at')<>?)) ELSE 0 END "+
+  "ORDER BY h.occurred_at DESC,h.seq DESC LIMIT 1"
+function stateIssue(stage,e){
+  // Stable categories only. No identifiers, values, raw errors or database text.
+  const msg=typeof e?.message==='string'?e.message:''
+  const clues=[['unsupported',/not supported|unsupported|not authorized|authori[sz]ation denied/i],
+    ['schema',/no such table|no such column|no such function|ambiguous column/i],['syntax',/syntax|near .*SQLITE_ERROR|incomplete input|misuse/i],
+    ['binding',/bind|datatype mismatch|wrong number/i],['limit',/exceeded|limit|timeout|too many|overload|interrupt|too large/i],
+    ['transport',/network|connect|fetch failed|backend|not available/i],['database',/d1|sqlite|sql/i]]
+  const kind=e instanceof SyntaxError?'decode':clues.find(([,pattern])=>pattern.test(msg))?.[0]||'unknown'
+  console.error('hq_state_unavailable',{stage,kind})
+}
 async function state(db,owner,url){
   const src=url.searchParams.get('offset')??'0'
   if(!/^(?:0|[1-9][0-9]{0,6})$/.test(src))return send({error:'Invalid pagination.'},400)
-  const {results}=await db.prepare('SELECT r.payload, MAX(r.seq) OVER() AS revision,(SELECT MAX(seq) FROM hq_external_usage WHERE owner_key=?) AS usage_revision'+extras+' FROM hq_reports r WHERE r.owner_key=? ORDER BY r.occurred_at DESC,r.seq DESC LIMIT 81 OFFSET ?').bind(owner,owner,Number(src)).all()
-  const page=results.slice(0,80)
-  const external_usage=[...new Set(page.map(r=>r.usage).filter(Boolean))].map(s=>JSON.parse(s))
-  const roster=await readRoster(db,owner)
-  return send({roster,revision:[results[0]?.revision??0,results[0]?.usage_revision??0,roster.revision].join(':'),reports:page.map(projected),external_usage,more:results.length>80})
+  let stage='report-clock'
+  try{
+    // Read the clock first. A later new snapshot remains visible to refresh
+    // even if it landed in the middle of this non-transactional read.
+    const revision=(await db.prepare('SELECT MAX(seq) AS revision FROM hq_reports WHERE owner_key=?').bind(owner).all()).results[0]?.revision??0
+    stage='report-list'
+    const rows=[]
+    for(let n=0;n<81;n+=20){
+      const count=Math.min(20,81-n)
+      const {results}=await db.prepare('SELECT seq,payload FROM hq_reports WHERE owner_key=? AND seq<=? ORDER BY occurred_at DESC,seq DESC LIMIT ? OFFSET ?').bind(owner,revision,count,Number(src)+n).all()
+      rows.push(...results)
+      if(results.length<count)break
+    }
+    const page=rows.slice(0,80)
+    stage='report-decode'
+    const reports=page.map(projected)
+    const enrichment=[]
+    let roster=null,usageClock=0
+    const externalUsage=new Map()
+    try{roster=await readRoster(db,owner)}catch(e){enrichment.push('roster');stateIssue('roster-read',e)}
+    try{usageClock=(await db.prepare('SELECT MAX(seq) AS revision FROM hq_external_usage WHERE owner_key=?').bind(owner).all()).results[0]?.revision??0}
+    catch(e){enrichment.push('usage');stateIssue('usage-clock',e)}
+    // Independent existence checks/reads; no correlated payload lookups in
+    // the dashboard query. A task's earlier start is still optional evidence.
+    if(usageClock&&reports.length){
+      const ids=[...new Set(reports.map(r=>r.task_id))]
+      try{
+        const sql="SELECT task_id,payload FROM (SELECT task_id,payload,ROW_NUMBER() OVER (PARTITION BY task_id ORDER BY as_of DESC,seq DESC) AS n FROM hq_external_usage WHERE owner_key=? AND seq<=? AND task_id IN ("+ids.map(()=>'?').join(',')+")) WHERE n=1"
+        const found=(await db.prepare(sql).bind(owner,usageClock,...ids).all()).results
+        for(const row of found)externalUsage.set(row.task_id,JSON.parse(row.payload))
+      }catch(e){enrichment.push('usage-details');stateIssue('usage-details',e)}
+    }
+    // Each of these simple indexed lookups examines only its task partition
+    // and at most returns one payload. Batch the small groups, never the feed.
+    const lookups=[]
+    for(const [index,row] of page.entries()){
+      const t=reports[index]
+      if(t.started_at||t.status==='queued'||t.status==='unknown')continue
+      lookups.push({index,args:[owner,t.task_id,t.occurred_at,t.occurred_at,row.seq,t.agent,t.phase??null,t.created_at??null,t.created_at??null]})
+    }
+    for(let n=0;n<lookups.length;n+=8){
+      const group=lookups.slice(n,n+8)
+      try{
+        const results=await db.batch(group.map(x=>db.prepare(priorStatement).bind(...x.args)))
+        for(const [i,item] of group.entries()){
+          const result=results[i].results?.[0]
+          if(result)reports[item.index]=projected({payload:page[item.index].payload,prior:result.payload})
+        }
+      }catch(e){if(!enrichment.includes('start-details')){enrichment.push('start-details');stateIssue('start-details',e)}}
+    }
+    return send({roster,revision:[revision,usageClock,roster?.revision??0,enrichment.join('.')].join(':'),reports,external_usage:[...externalUsage.values()],more:rows.length>80,...(enrichment.length?{partial:true}:{})})
+  }catch(e){stateIssue(stage,e);return send({error:'Could not read the requested data.'},503)}
 }
 async function body(req){
   if(Number(req.headers.get('content-length'))>16384)throw new Invalid()
