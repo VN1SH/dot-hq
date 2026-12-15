@@ -544,6 +544,89 @@ console.log('PASS: explicit task metadata only, assignment separation, model iso
   }
   console.log('PASS: synthetic browser save -> Worker -> D1-compatible DB -> owner-only roster read -> reset; dispatch rules simulated, no live dispatch')
 }
+{
+ const owner='project-fixture'
+ const record=fields=>call('hq_report',fields,owner)
+ const get=task_id=>call('hq_status',{task_id},owner)
+ const root={...snapshot('walk','dots1','10','running'),title:'Walk guide'}
+ const peer={...snapshot('map','dots1','11','running'),title:'Road map'}
+ const sub={...snapshot('shore','dots2','12','running'),parent:'dots1',parent_task_id:'walk'}
+ const deep={...snapshot('labels','dots3','13','blocked'),parent:'dots2',parent_task_id:'shore'}
+ const before=await rpc('tools/list')
+ const schema=before.result.tools.find(t=>t.name==='hq_report').inputSchema
+ assert.ok(schema.properties.parent_task_id&&!schema.required.includes('parent_task_id'))
+ assert.ok((await record(sub)).error)
+ assert.ok((await record(root)).ok)
+ assert.ok((await record(peer)).ok)
+ assert.ok((await call('hq_report',sub,'other-owner')).error)
+ assert.ok((await call('hq_report',sub,null)).error)
+ const old={...snapshot('legacy-1','dots6','11','waiting'),parent:'dots1'}
+ assert.ok((await record(old)).ok)
+ assert.equal((await get('legacy-1')).reports[0].parent_task_id,undefined)
+ for(const bad of [{parent:'dots2'},{parent:'ＤＯＴＳ２'},{parent:null},{parent:'unrelated'},
+   {parent_task_id:'dot-hq-roster'},{parent_task_id:'shore'},{agent:'Dot'},
+   {agent:'thread_1234567890abcdef'},{parent_task_id:'../escape'},
+   {occurred_at:'2026-06-01T05:09:00Z'}])assert.ok((await record({...sub,...bad})).error)
+ assert.equal((await get('shore')).reports.length,0)
+ assert.ok((await record(sub)).ok)
+ assert.equal((await record(sub)).duplicate,true)
+ assert.ok((await record(deep)).ok)
+ assert.equal((await get('shore')).reports[0].parent_task_id,'walk')
+ assert.equal((await get('labels')).reports[0].parent,'dots2')
+ assert.equal((await call('hq_status',{},owner)).tasks.find(t=>t.task_id==='labels').parent_task_id,'shore')
+ assert.ok((await record({...sub,report_id:'moved',parent_task_id:'map'})).error)
+ assert.ok((await record({...root,report_id:'cycle',parent:'dots3',parent_task_id:'labels',occurred_at:'2026-06-01T05:15:00Z'})).error)
+ const prior=(await get('shore')).reports
+ assert.equal(prior.length,1)
+ const listed=await(await http('/api/state','GET',undefined,owner)).json()
+ assert.equal(listed.reports.length,5)
+ assert.equal(listed.reports.find(r=>r.task_id==='shore').parent_task_id,'walk')
+ assert.equal((await call('hq_status',{task_id:'labels'},'other-owner')).reports.length,0)
+ ctx.hierarchy=listed.reports
+ assert.ok((await record({...root,report_id:'reassign',agent:'dots5',occurred_at:'2026-06-01T05:14:00Z'})).ok)
+ assert.equal((await record(sub)).duplicate,true)
+ assert.ok((await record({...sub,report_id:'after-handover',occurred_at:'2026-06-01T05:16:00Z'})).error)
+ assert.deepEqual((await get('shore')).reports,prior)
+ console.log('PASS: MCP and SQLite three-level hierarchy, alias scope, DAG, reparent, missing parent, chronology, retries, owner isolation and legacy reads')
+}
+{
+ const owner='scheduled-fixture'
+ const record=r=>call('hq_report',r,owner)
+ const read=async task_id=>(await call('hq_status',{task_id},owner)).reports[0]
+ const r={...snapshot('atlas','dots3','04','running'),phase:'draft',start_event:'started'}
+ const pause={...snapshot('atlas','dots3','12','waiting'),phase:'draft',wait_reason:'schedule',resume_at:'2026-06-01T06:00:00Z'}
+ assert.ok((await record(r)).ok)
+ assert.ok((await record(pause)).ok)
+ assert.equal((await record(pause)).duplicate,true)
+ assert.equal((await read('atlas')).wait_reason,'schedule')
+ assert.equal((await read('atlas')).resume_at,'2026-06-01T06:00:00.000Z')
+ assert.ok((await read('atlas')).started_at)
+ assert.equal((await call('hq_status',{},owner)).tasks[0].resume_at,'2026-06-01T06:00:00.000Z')
+ assert.equal((await call('hq_status',{task_id:'atlas'},'other')).reports.length,0)
+ for(const bad of [{status:'running'},{finished_at:pause.occurred_at},{resume_at:r.occurred_at},{wait_reason:null},{resume_at:'2026-99-99T01:00:00Z'}])
+   assert.ok((await record({...pause,report_id:'bad-plan',...bad})).error)
+ const retest={...snapshot('atlas','dots3','20','running'),phase:'recheck',occurred_at:'2026-06-01T06:00:00Z'}
+ for(const edit of [{phase:'draft',start_event:'started'},{},{started_at:'2026-06-01T05:55:00Z'},{occurred_at:'2026-06-01T05:55:00Z',start_event:'started'}])
+   assert.ok((await record({...retest,...edit})).error)
+ assert.equal((await read('atlas')).status,'waiting')
+ assert.ok((await record({...retest,start_event:'started'})).ok)
+ const next={...retest,report_id:'real-recheck-progress',occurred_at:'2026-06-01T06:06:00Z'}
+ assert.ok((await record(next)).ok)
+ assert.equal((await read('atlas')).started_at,'2026-06-01T06:00:00.000Z')
+ assert.ok(!(await read('atlas')).resume_at)
+ assert.ok((await record(pause)).duplicate)
+ const compat={...snapshot('older-atlas','dots7','13','waiting'),phase:'render',step:'本阶段完成，等待 07/02 14:45 定时复测；无需用户确认'}
+ assert.ok((await record(compat)).ok)
+ assert.equal((await read('older-atlas')).wait_reason,'schedule')
+ assert.equal((await read('older-atlas')).resume_at,undefined)
+ assert.ok((await record({...compat,report_id:'legacy-normal',task_id:'ordinary',step:'Waiting for a decision about a scheduled recheck'})).ok)
+ assert.equal((await read('ordinary')).wait_reason,undefined)
+ assert.ok((await record({...compat,report_id:'bad-resume',status:'running',phase:'recheck',occurred_at:'2026-06-01T05:16:00Z'})).error)
+ const page=await(await http('/api/state','GET',undefined,owner)).json()
+ assert.equal(page.reports.find(t=>t.report_id===compat.report_id).wait_reason,'schedule')
+ assert.ok(page.reports.some(t=>t.report_id===pause.report_id&&t.resume_at))
+ console.log('PASS: scheduled pause schema, owner isolation, exact legacy marker, no early or unconfirmed restart, fresh phase and timing, replay and history retention')
+}
 db.close()
 
 // Synthetic, report-local configuration without inference or editing the source.
@@ -695,3 +778,81 @@ for(const locale of ['zh-CN','en']){
   }
 }
 console.log('PASS: six bilingual two-line desk signs and worker cards: name + model, then task; full accessible names')
+
+for(const locale of ['zh-CN','en']){
+ ctx.langChoice=locale
+ run("lang=langChoice;demo=false;hasMore=false;raw=hierarchy;roster=testRoster;reset();view='control';render()")
+ const en=locale==='en'
+ assert.ok(element('#results').innerHTML.includes(en?'Direct supervisor · dots1':'直接主管 · dots1'))
+ assert.ok(element('#results').innerHTML.includes(en?'Task lead':'本任务负责人'))
+ run("showDetail('walk')")
+ assert.match(element('#detail').innerHTML,/projectLink.*data-task="shore"/)
+ assert.doesNotMatch(element('#detail').innerHTML,/data-task="legacy-1"/)
+ run("showDetail('map')")
+ assert.doesNotMatch(element('#detail').innerHTML,/projectLink/)
+ run("showDetail('shore')")
+ const mid=element('#detail').innerHTML
+ assert.ok(mid.includes(en?'Direct subtasks':'直接分派的子任务'))
+ assert.ok(mid.includes(en?'Parent task':'上级任务'))
+ assert.match(mid,/data-task="walk"/);assert.match(mid,/data-task="labels"/)
+ assert.doesNotMatch(mid,/data-task="map"/)
+ run("showDetail('labels')")
+ assert.ok(element('#detail').innerHTML.includes(en?'Direct supervisor':'直接主管'))
+ assert.match(element('#detail').innerHTML,/miya · dots2/)
+ run("showDetail('legacy-1')")
+ assert.doesNotMatch(element('#detail').innerHTML,/projectLink/)
+ assert.ok(element('#detail').innerHTML.includes(en?'No parent task linked':'未关联上级任务'))
+ run("view='office';render()")
+ assert.equal(run('onDuty.filter(t=>t.agent==="dots1").length'),1)
+ assert.equal(run('onDuty.length'),5)
+ run("raw=hierarchy.filter(t=>t.task_id!=='walk');hasMore=true;render();showDetail('shore')")
+ assert.ok(element('#detail').innerHTML.includes(en?'Parent not loaded':'上级任务未载入'))
+ assert.doesNotMatch(element('#detail').innerHTML,/data-task="map"/)
+ run("raw=hierarchy.map(t=>t.task_id==='walk'?{...t,agent:'dots4'}:t);render();showDetail('shore')")
+ assert.doesNotMatch(element('#detail').innerHTML,/data-task="walk"/)
+ run("raw=hierarchy.map(t=>t.task_id==='walk'?{...t,parent:'dots3',parent_task_id:'labels'}:t);render()")
+ assert.equal(run('upward.size'),0)
+ run("raw=hierarchy.map(t=>t.task_id==='walk'?{...t,parent:'dots1',parent_task_id:'walk'}:t);render()")
+ assert.equal(run('upward.size'),0)
+}
+console.log('PASS: two languages, three levels, both navigation directions, no same-worker project inference, partial history, cycles, one seat per alias and custom names')
+
+ctx.pauseData=[
+ {...snapshot('atlas','dots3','28','waiting'),wait_reason:'schedule',resume_at:'2040-07-02T06:45:00Z',phase:'draft',elapsed_seconds:600,title:'Atlas recheck'},
+ {...snapshot('planning','dots2','25','waiting'),title:'Pick a template'},
+ {...snapshot('manual','dots4','26','blocked'),title:'Missing approval'},
+ {...snapshot('visit','dots7','04','waiting'),wait_reason:'schedule',resume_at:'2026-07-02T06:45:00Z',phase:'draft',title:'Overdue recheck'},
+ {...snapshot('atlas','dots3','21','running'),phase:'draft'}
+]
+for(const locale of ['zh-CN','en']){
+ const en=locale==='en';ctx.langChoice=locale
+ run("lang=langChoice;demo=false;hasMore=false;raw=pauseData;roster=testRoster;reset();view='office';render()")
+ const joined=run('onDuty.map(t=>t.agent).join("/")')
+ assert.doesNotMatch(joined,/dots3|dots7/)
+ assert.match(joined,/Dot/);assert.match(joined,/dots2/);assert.match(joined,/dots4/)
+ run("view='control';render()")
+ const results=element('#results').innerHTML
+ assert.ok(results.includes(en?'Waiting for scheduled recheck':'等待定时复测'))
+ assert.ok(results.includes(en?'Waiting for confirmation':'待确认'))
+ assert.ok(results.includes(en?'Blocked':'受阻'))
+ assert.match(element('#filters').innerHTML,/data-filter="scheduled"/)
+ run("filter='scheduled';showResults()")
+ assert.match(element('#results').innerHTML,/Atlas recheck/)
+ assert.doesNotMatch(element('#results').innerHTML,/Pick a template/)
+ run("showDetail('atlas')")
+ let modal=element('#detail').innerHTML
+ assert.ok(modal.includes(en?'Stage complete':'本阶段已完成'))
+ assert.ok(modal.includes(en?'Task still open':'任务未结束'))
+ assert.ok(modal.includes(en?'Reported stage duration':'已上报的阶段用时'))
+ assert.match(modal,/2040/)
+ assert.doesNotMatch(modal,/计划时间已过|scheduled time has passed/)
+ run("showDetail('visit')")
+ assert.ok(element('#detail').innerHTML.includes(en?'The scheduled time has passed':'计划时间已过'))
+ run("raw=[...pauseData,{...pauseData[4],task_id:'unrelated',report_id:'u-x'}];view='office';render()")
+ assert.match(run('onDuty.map(t=>t.agent+":"+t.task_id).join("/")'),/dots3:unrelated/)
+ run("raw=[...pauseData,{...pauseData[4],report_id:'real-recheck',phase:'recheck',occurred_at:'2040-07-02T06:47:00Z'}];render()")
+ assert.match(run('onDuty.map(t=>t.agent+":"+t.task_id).join("/")'),/dots3:atlas/)
+ run("view='history';filter='scheduled';render()")
+ assert.match(element('#results').innerHTML,/Atlas recheck/)
+}
+console.log('PASS: bilingual scheduled filter, list, details, history, due-without-start, retained independent work, vacant desks and confirmed return')

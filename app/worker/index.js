@@ -33,9 +33,12 @@ const usageSchema=object({
 const reportSchema=object({
   report_id:{...idField,description:'Unique event alias. Retry identically; use a new alias for each changed snapshot.'},
   task_id:idField,agent:text(28,'Short agent alias. Use Dot for the main coordinator.'),
-  parent:optional(text(28,'Reported parent agent alias. Omit if not known.')),
+  parent:optional(text(28,'Actual direct supervisor alias, not the global coordinator unless directly assigned.')),
+  parent_task_id:optional({...idField,description:'Verified existing parent task alias only. Submit its snapshot first. Supply parent with its actual executor. Never infer from names.'}),
   title:text(100,'Sanitized short title. No private identifiers, URLs or log text.'),
   status:{type:'string',enum:taskStatus},occurred_at:dateField,
+  wait_reason:optional({type:'string',enum:['schedule'],description:'Only on waiting when the current stage is complete, the worker has stopped, and an authorized follow-up is scheduled. Not a user confirmation.'}),
+  resume_at:optional({...dateField,description:'Known scheduled review time, not execution start. Only with wait_reason schedule; no automatic resume.'}),
   step:optional(text(180,'Current step in plain language.')),summary:optional(text(380,'Sanitized public-facing result or blocker, not raw conversation text.')),
   model:optional(text(60,'Actual, verified model only; do not infer it.')),
   progress:optional(integer(100)),created_at:optional(dateField),started_at:optional({...dateField,description:'Confirmed execution start only. Preserve it through one continuous phase. Never use assignment or ordinary status times.'}),
@@ -103,9 +106,26 @@ async function scope(request){
   const bytes=new Uint8Array(await crypto.subtle.digest('SHA-256',encoder.encode(user)))
   return [...bytes].map(b=>b.toString(16).padStart(2,'0')).join('')
 }
+// Compatibility for an authenticated report written by a host with an older
+// tool schema. Only explicit, whole step attestations are recognized.
+const pauseRule=a=>"("+a+".status_tag='waiting' AND ("+a+".wait_kind='schedule' OR ("+a+
+  ".wait_kind IS NULL AND ("+a+".step_text IN ('本阶段完成，等待定时复测','Stage complete; awaiting scheduled recheck') OR "+
+  a+".step_text GLOB '本阶段完成，等待 [0-9][0-9]/[0-9][0-9] [0-9][0-9]:[0-9][0-9] 定时复测；无需用户确认'))))"
+const pauseJSON=(a,field)=>pauseRule(a).replaceAll(a+".status_tag","json_extract("+field+",'$.status')")
+  .replaceAll(a+".wait_kind","json_extract("+field+",'$.wait_reason')").replaceAll(a+".step_text","json_extract("+field+",'$.step')")
 async function insert(db,owner,report){
   check(report.task_id!==rosterKey,'Reserved task alias.')
-  check(report.parent!==report.agent,'An agent cannot be its own parent.')
+  const key=v=>v?.normalize('NFKC').toLowerCase()
+  check(!report.parent||key(report.parent)!==key(report.agent),'An agent cannot be its own parent.')
+  const linked=!!report.parent_task_id
+  const relationError='Unverified parent. Check the assigned supervisor and the earlier parent task.'
+  if(linked)check(report.parent&&key(report.agent)!=='dot'&&report.parent_task_id!==rosterKey&&
+    key(report.parent_task_id)!==key(report.task_id),relationError)
+  for(const alias of [report.parent_task_id,report.parent,report.agent,report.task_id]){
+    if(alias)check(!/^(?:(?:thr(?:ead)?|session|agent|run|conv(?:ersation)?|TaskTopic|libfile|ccarenv|appgprj|plugin_asdk)_[a-z0-9_-]{12,}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/i.test(alias),'Use only short local aliases.')
+  }
+  if(report.wait_reason)check(report.status==='waiting'&&!report.finished_at&&!report.start_event,'A scheduled pause is waiting, not a task finish or start.')
+  if(report.resume_at)check(report.wait_reason==='schedule'&&report.resume_at>report.occurred_at,'Set an explicitly scheduled review time after this update.')
   if(report.start_event==='started'){
     check(report.status==='running'&&(!report.started_at||report.started_at===report.occurred_at),'A start event must be the confirmed execution start.')
     report.started_at=report.occurred_at
@@ -116,10 +136,37 @@ async function insert(db,owner,report){
   }
   const payload=JSON.stringify(report)
   check(encoder.encode(payload).length<=6400,'Snapshot too large; summarize it.')
+  // Guard the edge in the same SQL statement as the insertion. Each parent
+  // must predate the child's FIRST insertion, so even raced updates cannot
+  // form a cycle. An explicit edge cannot silently move to another project.
+  // Legacy snapshots never acquire an inferred edge. Exact retries read the
+  // original payload even after the parent is reassigned or completed.
+  const guard=linked?
+    " WHERE (SELECT json_extract(p.payload,'$.agent') FROM hq_reports p "+
+    "WHERE p.owner_key=? AND p.task_id=? AND p.occurred_at<=? ORDER BY p.occurred_at DESC,p.seq DESC LIMIT 1)=? "+
+    "AND (SELECT MIN(seq) FROM hq_reports WHERE owner_key=? AND task_id=?) "+
+    "< IFNULL((SELECT MIN(seq) FROM hq_reports WHERE owner_key=? AND task_id=?),9223372036854775807) "+
+    "AND NOT EXISTS(SELECT 1 FROM hq_reports h WHERE h.owner_key=? AND h.task_id=? "+
+    "AND json_extract(h.payload,'$.parent_task_id')<>?)":" WHERE 1"
+  const args=linked?[owner,report.parent_task_id,report.occurred_at,report.parent,
+    owner,report.parent_task_id,owner,report.task_id,owner,report.task_id,report.parent_task_id]:[]
+  const resumeGuard=report.status==='running'?
+    " AND NOT EXISTS(SELECT 1 FROM hq_reports p WHERE p.seq=(SELECT z.seq FROM hq_reports z WHERE z.owner_key=? "+
+    "AND z.task_id=? AND z.occurred_at<=? AND "+pauseJSON('z','z.payload')+" ORDER BY z.occurred_at DESC,z.seq DESC LIMIT 1) "+
+    "AND NOT ((? IS NOT NULL AND ?>=COALESCE(json_extract(p.payload,'$.resume_at'),p.occurred_at) AND ?>p.occurred_at "+
+    "AND ? IS NOT NULL AND json_extract(p.payload,'$.phase') IS NOT ?) OR EXISTS "+
+    "(SELECT 1 FROM hq_reports r WHERE r.owner_key=p.owner_key AND r.task_id=p.task_id AND r.occurred_at>p.occurred_at "+
+    "AND r.occurred_at<=? AND json_extract(r.payload,'$.status')='running' AND json_extract(r.payload,'$.agent')=? "+
+    "AND json_extract(r.payload,'$.phase') IS ? AND json_extract(r.payload,'$.started_at')>=COALESCE(json_extract(p.payload,'$.resume_at'),p.occurred_at) "+
+    "AND json_extract(r.payload,'$.started_at')>p.occurred_at AND json_extract(p.payload,'$.phase') IS NOT ?)))":""
+  if(resumeGuard)args.push(owner,report.task_id,report.occurred_at,report.started_at??null,report.started_at??null,
+    report.started_at??null,report.phase??null,report.phase??null,report.occurred_at,report.agent,report.phase??null,report.phase??null)
   const [write,verify]=await db.batch([
-    db.prepare('INSERT INTO hq_reports (owner_key, report_id, task_id, occurred_at, payload) VALUES (?, ?, ?, ?, ?) ON CONFLICT (owner_key,report_id) DO NOTHING').bind(owner,report.report_id,report.task_id,report.occurred_at,payload),
+    db.prepare('INSERT INTO hq_reports (owner_key, report_id, task_id, occurred_at, payload) SELECT ?, ?, ?, ?, ?'+guard+resumeGuard+' ON CONFLICT (owner_key,report_id) DO NOTHING').bind(owner,report.report_id,report.task_id,report.occurred_at,payload,...args),
     db.prepare('SELECT payload FROM hq_reports WHERE owner_key=? AND report_id=?').bind(owner,report.report_id)
   ])
+  if(resumeGuard)check(verify.results?.[0],linked?'Verify the parent task and, after a scheduled pause, confirm the new phase start.':'After a scheduled pause, confirm a new phase start before reporting running.')
+  if(linked)check(verify.results?.[0],relationError)
   if(!verify.results?.[0])throw Error('readback')
   check(verify.results[0].payload===payload,'Conflicting report_id. Use a new report_id for changed data.')
   return {ok:true,duplicate:write.meta.changes===0,task_id:report.task_id,report_id:report.report_id,status:report.status,occurred_at:report.occurred_at}
@@ -150,17 +197,21 @@ async function importUsage(db,owner,data){
 // record, or an explicit phase boundary stops the look-back, even beyond a page.
 const priorStart="(SELECT h.payload FROM hq_reports h WHERE h.owner_key=r.owner_key AND h.task_id=r.task_id "+
   "AND (h.occurred_at<r.occurred_at OR (h.occurred_at=r.occurred_at AND h.seq<r.seq)) "+
-  "AND (json_extract(h.payload,'$.started_at') IS NOT NULL OR json_extract(h.payload,'$.status') NOT IN ('running','waiting','blocked') "+
+  "AND ("+pauseJSON('h','h.payload')+" OR json_extract(h.payload,'$.started_at') IS NOT NULL OR json_extract(h.payload,'$.status') NOT IN ('running','waiting','blocked') "+
   "OR json_extract(h.payload,'$.agent') IS NOT json_extract(r.payload,'$.agent') OR json_extract(h.payload,'$.phase') IS NOT json_extract(r.payload,'$.phase') "+
   "OR (json_extract(h.payload,'$.created_at') IS NOT NULL AND json_extract(r.payload,'$.created_at') IS NOT NULL AND json_extract(h.payload,'$.created_at')<>json_extract(r.payload,'$.created_at'))) "+
   "ORDER BY h.occurred_at DESC,h.seq DESC LIMIT 1)"
 const extras=",CASE WHEN json_extract(r.payload,'$.started_at') IS NULL THEN "+priorStart+" END AS prior,"+
   "(SELECT u.payload FROM hq_external_usage u WHERE u.owner_key=r.owner_key AND u.task_id=r.task_id ORDER BY u.as_of DESC LIMIT 1) AS usage"
+const legacyScheduleStep=step=>/^(?:本阶段完成，等待定时复测|Stage complete; awaiting scheduled recheck|本阶段完成，等待 [0-9]{2}\/[0-9]{2} [0-9]{2}:[0-9]{2} 定时复测；无需用户确认)$/.test(step||'')
 function projected(row){
   const t=JSON.parse(row.payload)
+  if(t.status==='waiting'&&!t.wait_reason&&legacyScheduleStep(t.step))t.wait_reason='schedule'
   if(t.status==='queued'){delete t.started_at;return t}
   if(t.started_at||!row.prior||t.status==='unknown')return t
   const p=JSON.parse(row.prior)
+  const precedingPause=p.status==='waiting'&&(p.wait_reason==='schedule'||(!p.wait_reason&&legacyScheduleStep(p.step)))
+  if(precedingPause)return t
   if(p.started_at&&p.agent===t.agent&&(p.phase??null)===(t.phase??null)&&['running','blocked','waiting'].includes(p.status)
      &&(!p.created_at||!t.created_at||t.created_at===p.created_at)&&(!t.created_at||t.created_at<=p.started_at)
      &&p.started_at<=p.occurred_at&&(!t.finished_at||p.started_at<=t.finished_at))t.started_at=p.started_at
@@ -229,8 +280,8 @@ async function status(db,owner,args){
   }
   const {results}=await db.prepare('SELECT payload FROM (SELECT payload,occurred_at,seq,ROW_NUMBER() OVER (PARTITION BY task_id ORDER BY occurred_at DESC,seq DESC) AS n FROM hq_reports WHERE owner_key=?) WHERE n=1 ORDER BY occurred_at DESC,seq DESC LIMIT 31').bind(owner).all()
   return {more:results.length>30,tasks:results.slice(0,30).map(row=>{
-    const {task_id,report_id,title,agent,status,occurred_at,progress=null}=JSON.parse(row.payload)
-    return {task_id,report_id,title,agent,status,occurred_at,progress}
+    const {task_id,report_id,title,agent,status,occurred_at,progress=null,parent,parent_task_id,wait_reason,resume_at}=projected(row)
+    return {task_id,report_id,title,agent,status,occurred_at,progress,...(parent?{parent}:{}),...(parent_task_id?{parent_task_id}:{}),...(wait_reason?{wait_reason}:{}),...(resume_at?{resume_at}:{})}
   })}
 }
 async function state(db,owner,url){
@@ -265,7 +316,7 @@ async function mcp(req,db){
   if(!isObj(msg)||msg.jsonrpc!=='2.0'||typeof msg.method!=='string')return rpcError(null,-32600,'Invalid Request')
   const {id=null,method,params}=msg
   if(!(id===null||typeof id==='string'&&id.length<=128||Number.isSafeInteger(id)))return rpcError(null,-32600,'Invalid id')
-  const serverInfo={name:'dot-hq',version:'1.1.3'}
+  const serverInfo={name:'dot-hq',version:'1.2.1'}
   if(method==='server/discover')return rpc(id,{supportedVersions:['2026-07-28'],capabilities:{tools:{}},serverInfo})
   if(method==='initialize')return rpc(id,{protocolVersion:'2026-07-28',capabilities:{tools:{}},serverInfo})
   if(method==='notifications/initialized')return new Response(null,{status:202,headers:HEADERS})

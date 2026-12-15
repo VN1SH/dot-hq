@@ -65,9 +65,23 @@ Current tasks use the new slot name; earlier reports keep their original labels.
 
 For upgrades, include `0002_roster.sql` and update your existing plugin skill without changing its binding. First check that no real task already uses the reserved lookup key `dot-hq-roster`. Only the owner should have access. Browser writes to `/api/roster` require trusted Site identity, same-origin requests and the current roster revision. Stale updates conflict instead of overwriting. Never put runtime identifiers, private bindings or credentials on the Site.
 
+## Task hierarchy and direct supervisors
+
+Use the actual executor as `agent` and the person who delegated that task as `parent`, not the agent who files the report. Dot remains the overall coordinator. To record a real project relationship, report the parent task first, then include its existing `task_id` as the child's `parent_task_id`. The parent task's executor at the reported time must match the child's `parent`. Keep a verified relationship in subsequent snapshots. For example, if `dots1` takes `trail-guide` and delegates `draw-map` to `dots2`, the child can include `parent: "dots1"` and `parent_task_id: "trail-guide"`. These are fictional examples, not records to submit.
+
+Task details link to validated parent tasks and direct children in the loaded data. Work by the same agent on another project does not create a link or another desk. Legacy reports show a direct supervisor only if one was provided, without inferring a project. Explicit links reject self-links, cycles and moves to a different parent task. An unloaded or no longer matching parent does not appear as a verified link. No database migration or permissions change is needed.
+
+When upgrading, keep your existing private Site, database and plugin binding. Wait for the host to list `parent_task_id` in `hq_report` before using it. A new chat may help refresh an installed plugin, but refresh is not guaranteed to be immediate. Until then, keep using the actual `parent`, without encoding links in another field. For a genuine assignment, verify the recorded identifiers and supervisor through `hq_status`. The tests here use synthetic data and do not demonstrate a production write in any existing instance.
+
 ## Six worker desks and confirmed starts
 
 Each floor has six worker desks plus a separate lead. One worker occupies one desk even with multiple open tasks. Only queued tasks display “Not started”. Use `hq_report` with a confirmed `started_at`, or mark a genuine start event with `start_event:"started"` and `status:"running"` when its `occurred_at` is the actual start. Keep the same agent and `phase` alias during a continuous run. Change phase on restart. Missing evidence reads “Not recorded”; dispatches, views and ordinary updates are not start times.
+
+## Pause after a completed stage
+
+Use `status: "waiting"` and `wait_reason: "schedule"` when a stage is complete, its worker has stopped and a recheck is scheduled. Keep the same task ID. An independently verified time goes in `resume_at` with seconds and a time zone; use `done` and `next` for the stage results and what to recheck. The task stays open, but the worker leaves the desk unless another task is still active. A genuine request for approval remains a separate wait. If the host has not refreshed its schema, the exact step "Stage complete; awaiting scheduled recheck" also works, with any schedule written separately in next. That compatibility format does not infer a machine-readable timestamp. Check the result via `hq_status`.
+
+The board does not create or run schedules. A due time can pass without a confirmed start. When the recheck actually begins, keep the same task alias, choose a new `phase`, and report the confirmed `started_at` or an actual start event using `start_event: "started"`. A reminder, scheduled time or earlier stage start is not evidence. Synthetic tests do not run or verify a recheck in production.
 
 ## Optional external token push
 

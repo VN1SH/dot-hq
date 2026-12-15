@@ -7,7 +7,7 @@ const POS=[[240,115],[86,154],[394,154],[110,252],[370,252],[161,350],[319,350]]
 const CAPACITY=POS.length-1
 const floorCount=()=>Math.max(1,Math.ceil((onDuty.length-1)/CAPACITY))
 const tones=['#83f4d6','#ffbb82','#aab2ff','#ffc0cd','#94dafa','#d3a7ed','#f5d980']
-const tonesByStatus={running:'#73ecd2',queued:'#a6b9ff',waiting:'#ffce82',blocked:'#ff9d78',completed:'#88c4ff',failed:'#ff8f9a',cancelled:'#b6b7ca',unknown:'#b5bfd6'}
+const tonesByStatus={running:'#73ecd2',queued:'#a6b9ff',waiting:'#ffce82',scheduled:'#c6aeff',blocked:'#ff9d78',completed:'#88c4ff',failed:'#ff8f9a',cancelled:'#b6b7ca',unknown:'#b5bfd6'}
 let STATUS
 function refreshLabels(){STATUS=Object.fromEntries(Object.entries(tonesByStatus).map(([k,color])=>[k,[tr(k),color]]))}
 // Small stepped glyphs drawn on a 24-unit grid for this office.
@@ -39,9 +39,12 @@ function age(value){
   if(!mins)return tr('justNow')
   return new Intl.RelativeTimeFormat(lang).format(-Math.floor(mins<60?mins:mins/60),mins<60?'minute':'hour')
 }
-function stale(t){return ['running','waiting','queued','blocked'].includes(t.status)&&now()-Date.parse(t.occurred_at)>1800000}
+const presentation=t=>t.status==='waiting'&&t.wait_reason==='schedule'?'scheduled':t.status
+const schedulePaused=t=>presentation(t)==='scheduled'
+const statusStyle=t=>STATUS[presentation(t)]||STATUS.unknown
+function stale(t){return !schedulePaused(t)&&['running','waiting','queued','blocked'].includes(t.status)&&now()-Date.parse(t.occurred_at)>1800000}
 function status(t){
-  const [title,tone]=STATUS[t.status]||STATUS.unknown
+  const [title,tone]=statusStyle(t)
   return '<span class="status" style="--tone:'+tone+'"><i class="light"></i>'+(t.placeholder?(fault&&!demo?tr('unknown'):!loaded&&!demo?tr('loading'):tr('noReport')):title)+'</span>'
 }
 const toneOf=who=>colorMap.get(who)||tones[0]
@@ -53,7 +56,7 @@ function isRoster(v){
 }
 function displayAgent(t){
   // Names belong to a current slot, never to historical identities or demos.
-  return !demo&&seated(t)&&roster?.entries.find(e=>e.slot===t.agent)?.name||t.agent
+  return !demo&&isOpen(t)&&roster?.entries.find(e=>e.slot===t.agent)?.name||t.agent
 }
 function editNames(message=''){
   if(demo||fault||!roster)return
@@ -91,13 +94,14 @@ async function saveNames(){
 }
 const agentName=(who,display=who)=>'<span class="agent">'+bot(toneOf(who))+'<span class="cut">'+esc(display)+'</span></span>'
 function mbar(t){
-  return '<div class="meter"><div class="summary"><span>'+tr('progress')+'</span><span>'+progressLabel(t)+'</span></div>'+(t.progress==null?'':'<div class="track"><i style="width:'+Number(t.progress)+'%;--tone:'+STATUS[t.status][1]+'"></i></div>')+'</div>'
+  return '<div class="meter"><div class="summary"><span>'+tr('progress')+'</span><span>'+progressLabel(t)+'</span></div>'+(t.progress==null?'':'<div class="track"><i style="width:'+Number(t.progress)+'%;--tone:'+statusStyle(t)[1]+'"></i></div>')+'</div>'
 }
 function elapsed(s){return uiDuration(s,lang)}
 function metric(v){return esc(uiMetric(v,lang))}
 // Keep the history hierarchy separate from the people represented by desks.
 // An unknown or terminal snapshot is not evidence that someone is at work.
-const seated=t=>['running','queued','waiting','blocked'].includes(t.status)
+const isOpen=t=>['running','queued','waiting','blocked'].includes(t.status)
+const seated=t=>isOpen(t)&&!schedulePaused(t)
 function projectDesks(){
   const current=new Map()
   // tasks is already newest-first, one latest snapshot per task. Prefer
@@ -123,28 +127,70 @@ function projectDesks(){
     while(visible[index])index++
     visible[index]=t
   }
-  visible=visible.map(t=>({...t,color:STATUS[t.status][1],tone:toneOf(t.agent)}))
+  visible=visible.map(t=>({...t,color:statusStyle(t)[1],tone:toneOf(t.agent)}))
+}
+// This graph is indexed by task, never by the most recent project of an
+// agent. A missing page, reassignment or malformed chain cannot create an edge.
+let upward=new Map(),downward=new Map()
+const aliasKey=value=>String(value||'').normalize('NFKC').trim().toLowerCase()
+function directName(t){
+  if(t.agent==='Dot')return tr('self')
+  if(!t.parent||aliasKey(t.parent)===aliasKey(t.agent))return tr('notSpecified')
+  const up=upward.get(t.task_id)
+  if(t.parent_task_id&&!up)return tr('unavailableParent')
+  if(!up||!isOpen(t))return t.parent
+  const name=displayAgent(up)
+  return name===up.agent?name:name+' · '+up.agent
+}
+function indexRelations(index){
+  upward=new Map();downward=new Map()
+  for(const t of index.values()){
+    if(!t.parent_task_id||!t.parent||t.agent==='Dot')continue
+    const seen=new Set([t.task_id]),agents=new Set([aliasKey(t.agent)])
+    let current=t,valid=true
+    while(current.parent_task_id){
+      const up=index.get(current.parent_task_id)
+      if(!up)break
+      if(seen.size>48||seen.has(up.task_id)||agents.has(aliasKey(up.agent))||
+          current.parent!==up.agent||current.agent==='Dot'){
+        valid=false;break
+      }
+      seen.add(up.task_id);agents.add(aliasKey(up.agent));current=up
+    }
+    const up=index.get(t.parent_task_id)
+    if(!valid||!up)continue
+    upward.set(t.task_id,up)
+    if(!downward.has(up.task_id))downward.set(up.task_id,[])
+    downward.get(up.task_id).push(t)
+  }
+}
+const roleLabel=t=>tr(downward.has(t.task_id)?'responsible':'handledBy')
+function relationSummary(t){
+  return '<span class="reporting"><span>'+roleLabel(t)+'</span>'+
+    (t.agent==='Dot'?'':'<span>'+tr('directLead')+' · '+esc(directName(t))+'</span>')+'</span>'
+}
+function relationSection(t){
+  const up=upward.get(t.task_id),kids=downward.get(t.task_id)||[]
+  const link=item=>'<button class="child projectLink" '+dataAttr(item)+'><span><b>'+esc(item.title)+'</b><small>'+
+    esc(displayAgent(item))+' · '+esc(item.task_id)+'</small></span>'+status(item)+'</button>'
+  const above=up?'<h3 class="subtitle">'+tr('parentProject')+'</h3>'+link(up):
+    t.parent_task_id?'<p class="small">'+tr('unavailableParent')+' · '+esc(t.parent_task_id)+'</p>':
+    t.parent&&t.parent!=='Dot'?'<p class="small">'+tr('noTaskLink')+'</p>':''
+  const below=kids.length?'<h3 class="subtitle">'+tr('delegatedTasks')+'</h3>'+kids.map(link).join(''):''
+  return section(tr('relations'),dl([[roleLabel(t),esc(displayAgent(t))+(displayAgent(t)!==t.agent?' · '+esc(t.agent):'')],
+    [tr('directLead'),esc(directName(t))]])+above+below+(!demo&&hasMore?'<p class="small">'+tr('hierarchyMore')+'</p>':''))
 }
 function syncData(){
   const indexed=new Map()
   events=(demo?localDemo(lang):raw).slice().sort((a,b)=>Date.parse(b.occurred_at)-Date.parse(a.occurred_at))
   for(const t of events)if(!indexed.has(t.task_id))indexed.set(t.task_id,t)
   tasks=[...indexed.values()]
+  indexRelations(indexed)
   const byAgent=new Map()
   for(const t of tasks)if(!byAgent.has(t.agent))byAgent.set(t.agent,t)
   const dot=byAgent.get('Dot')||{agent:'Dot',status:'unknown',placeholder:true}
   byAgent.set('Dot',dot)
-  const visited=new Set()
-  members=[]
-  function add(t,lvl){
-    if(visited.has(t.agent))return
-    visited.add(t.agent)
-    members.push({...t,level:lvl})
-    for(const a of byAgent.values())if(a.parent===t.agent)add(a,lvl+1)
-  }
-  add(dot,0)
-  for(const t of byAgent.values())if(!byAgent.has(t.parent))add(t,0)
-  for(const t of byAgent.values())add(t,0)
+  members=[...byAgent.values()].map(t=>({...t,level:t.agent==='Dot'?0:1}))
   // Keep named desks stable across refreshes. Only represented task aliases
   // get a seat; previous aliases remain in their historical events.
   const order=new Map(['Dot',...slots,'worker-1','worker-2'].map((id,i)=>[id,i]))
@@ -161,7 +207,7 @@ const modelFor=t=>esc(modelLabel(t))
 function workerLabel(t,i){
   const [x,y]=POS[i]
   const name=t.agent==='Dot'?'Dot · '+tr('supervisor'):displayAgent(t)
-  const description=[name,t.title||tr('empty'),t.placeholder?'':modelLabel(t),STATUS[t.status][0]].join(' · ')
+  const description=[name,t.title||tr('empty'),t.placeholder?'':modelLabel(t),statusStyle(t)[0]].join(' · ')
   const label=t.placeholder?'<span class="tag"><span class="cut">'+esc(name)+'</span></span>':
     '<span class="callout"><span class="who"><i class="light"></i><strong class="cut">'+esc(name)+'</strong> <span class="model cut'+(t.model||assignment(t)?'':' missing')+'">'+modelFor(t)+'</span></span><span class="job cut">'+esc(t.title)+'</span></span>'
   return '<button class="actor seat-'+i+(t.placeholder?'':' reported')+'" '+dataAttr(t)+' data-person="'+esc(t.agent)+'" title="'+esc(description)+'" aria-label="'+esc(description)+'" style="left:'+x/4.8+'%;top:'+y/4.14+'%;--tone:'+t.color+';--actor:'+t.tone+'">'+label+'</button>'
@@ -171,7 +217,7 @@ function memberCard(t){
   const name=t.agent==='Dot'?'Dot · '+tr('supervisor'):displayAgent(t)
   const title=t.placeholder?tr('empty'):t.title
   const model=t.placeholder?'':' <span class="model cut'+(t.model||assignment(t)?'':' missing')+'">'+modelFor(t)+'</span>'
-  const detail=[name,t.placeholder?'':modelLabel(t),title,STATUS[t.status][0],extra?'+'+extra:'',stale(t)?tr('reportedAt')+' '+fmt(t.occurred_at):''].filter(Boolean).join(' · ')
+  const detail=[name,t.placeholder?'':modelLabel(t),title,statusStyle(t)[0],extra?'+'+extra:'',stale(t)?tr('reportedAt')+' '+fmt(t.occurred_at):''].filter(Boolean).join(' · ')
   return '<button class="member '+(t.level?'childAgent':'')+'" style="--actor:'+toneOf(t.agent)+'" '+dataAttr(t)+' data-person="'+esc(t.agent)+'" title="'+esc(detail)+'" aria-label="'+esc(detail)+'">'+bot(toneOf(t.agent))+
     '<span class="desk-copy"><span class="desk-ident"><strong class="cut">'+esc(name)+'</strong>'+model+'</span>'+
     '<span class="desk-work"><span class="job cut">'+esc(title)+'</span>'+(extra?'<span class="more">+'+extra+'</span>':'')+
@@ -187,6 +233,15 @@ function showRoom(){
   '<section class="panel roster"><div class="head"><h2>'+tr('desks')+'</h2>'+(!demo&&roster&&!fault?'<button id="rename" class="link editNames">'+tr('rename')+'</button>':'')+'<span>'+(n?tr('deskRule'):fault&&!demo?tr('unknownState'):!loaded&&!demo?tr('loading'):tr('emptyView'))+'</span></div><div class="members"><div class="list">'+onDuty.map(memberCard).join('')+(!n?'<div class="empty"><strong>'+emptyTitle+'</strong><p>'+emptyCaption+'</p><button class="link" data-demo>'+tr('enterDemo')+'</button></div>':'')+'</div></div><div class="bottom"><button class="link" data-view="control">'+tr('showAll')+'</button></div></section></div>'+
   '<section class="panel recent"><div class="head"><h2>'+tr('recent')+'</h2><button class="link" data-view="history">'+tr('allReports')+'</button></div>'+(events.length?'<div class="events">'+events.slice(0,4).map(t=>eventLine(t,true)).join('')+'</div>':'<div class="empty"><p>'+(fault?tr('recentError'):loaded?tr('noRecent'):tr('loadingReports'))+'</p></div>')+'</section>'
 }
+function scheduleTime(t){
+  return t.resume_at?'<span>'+tr('recheckAt')+' · <time datetime="'+esc(t.resume_at)+'">'+fmt(t.resume_at)+'</time></span>':''
+}
+function scheduleBanner(t){
+  if(!schedulePaused(t))return ''
+  const passed=t.resume_at&&Date.parse(t.resume_at)<=now()
+  return '<div class="schedule-note"><strong>'+tr('stageDone')+'</strong>'+scheduleTime(t)+
+    '<p>'+tr('scheduledStopped')+'</p>'+(passed?'<p>'+tr('schedulePassed')+'</p>':'')+'</div>'
+}
 function eventLine(t,recent=false){
   return '<button class="event" '+dataAttr(t)+'><time datetime="'+esc(t.occurred_at)+'">'+fmt(t.occurred_at,recent?'short':'clock')+'</time>'+agentName(t.agent)+'<div class="what"><span class="cut">'+esc(t.title)+'</span>'+(t.step||uiSummary(t)?'<small class="cut">'+esc(t.step||uiSummary(t))+'</small>':'')+'</div>'+status(t)+'</button>'
 }
@@ -195,10 +250,10 @@ function controls(){
 }
 function showResults(){
   const history=view==='history',source=history?events:tasks
-  const items=source.filter(t=>!query.trim()||[t.title,t.agent,history?'':displayAgent(t),t.parent,t.step,t.category,t.model,modelLabel(t),uiSummary(t),t.task_id].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
-  const keys=['all',...Object.keys(STATUS).filter(k=>items.some(t=>t.status===k)||k===filter)]
-  $('#filters').innerHTML=keys.map(k=>'<button class="chip" data-filter="'+k+'" aria-pressed="'+(k===filter)+'">'+(k==='all'?tr('all'):STATUS[k][0])+'<b>'+(k==='all'?items.length:items.filter(t=>t.status===k).length)+'</b></button>').join('')
-  const found=items.filter(t=>filter==='all'||t.status===filter)
+  const items=source.filter(t=>!query.trim()||[t.title,t.agent,statusStyle(t)[0],t.resume_at,history?'':displayAgent(t),t.parent,t.parent_task_id,history?'':directName(t),t.step,t.category,t.model,modelLabel(t),uiSummary(t),t.task_id].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
+  const keys=['all',...Object.keys(STATUS).filter(k=>items.some(t=>presentation(t)===k)||k===filter)]
+  $('#filters').innerHTML=keys.map(k=>'<button class="chip" data-filter="'+k+'" aria-pressed="'+(k===filter)+'">'+(k==='all'?tr('all'):STATUS[k][0])+'<b>'+(k==='all'?items.length:items.filter(t=>presentation(t)===k).length)+'</b></button>').join('')
+  const found=items.filter(t=>filter==='all'||presentation(t)===filter)
   let html=''
   if(!found.length)html='<section class="panel empty"><strong>'+(query||filter!=='all'?tr('noMatch'):fault&&!demo?tr('errorTitle'):!loaded&&!demo?tr('loadingReports'):tr('emptyTitle'))+'</strong>'+(query||filter!=='all'?'<button class="link" data-reset>'+tr('clearFilter')+'</button>':'<button class="link" data-demo>'+tr('demoData')+'</button>')+'</section>'
   else if(history){
@@ -206,7 +261,7 @@ function showResults(){
     for(let t of found.slice(0,limit)){const k=fmt(t.occurred_at,'day');if(!grouped.has(k))grouped.set(k,[]);grouped.get(k).push(t)}
     html=[...grouped.entries()].map(([k,list])=>'<section class="panel history"><h2 class="historyDay">'+k+'</h2>'+list.map(t=>eventLine(t)).join('')+'</section>').join('')
   }else{
-    html='<div class="cards">'+found.slice(0,limit).map(t=>'<button class="panel task" '+dataAttr(t)+'><div class="cardHead">'+agentName(t.agent,displayAgent(t))+status(t)+'</div><strong>'+esc(t.title)+'</strong><span class="task-model">'+modelFor(t)+'</span><p>'+esc(t.step||uiSummary(t)||tr('noStep'))+'</p>'+mbar(t)+'<div class="tray"><span>'+tr('totalTokens')+' · '+(t.tokens?.total==null?tr('missing'):metric(t.tokens.total))+'</span><span class="'+(stale(t)?'caution':'')+'">'+fmt(t.occurred_at,'short')+'</span></div></button>').join('')+'</div>'
+    html='<div class="cards">'+found.slice(0,limit).map(t=>'<button class="panel task" '+dataAttr(t)+'><div class="cardHead">'+agentName(t.agent,displayAgent(t))+status(t)+'</div><strong>'+esc(t.title)+'</strong><span class="task-model">'+modelFor(t)+'</span>'+relationSummary(t)+(schedulePaused(t)?'<div class="schedule-card">'+tr('stageDone')+scheduleTime(t)+'</div>':'')+'<p>'+esc(t.step||uiSummary(t)||tr('noStep'))+'</p>'+mbar(t)+'<div class="tray"><span>'+tr('totalTokens')+' · '+(t.tokens?.total==null?tr('missing'):metric(t.tokens.total))+'</span><span class="'+(stale(t)?'caution':'')+'">'+fmt(t.occurred_at,'short')+'</span></div></button>').join('')+'</div>'
   }
   if(found.length>limit)html+='<button class="outline load" data-more>'+tr('showMore')+'</button>'
   else if(!demo&&hasMore)html+='<button class="outline load" data-older>'+tr('oldReports')+'</button>'
@@ -261,7 +316,7 @@ function showSheet(title,body){
 function help(){
   focusTask=null
   const sections=['guideSource','guideTime','guideOffice','guideUsage','guideDemo']
-  showSheet(tr('dataGuide'),sections.map(k=>section(tr(k),'<p>'+tr(k+'Text')+'</p>')).join(''))
+  showSheet(tr('dataGuide'),sections.map(k=>section(tr(k),'<p>'+tr(k+'Text')+'</p>')).join('')+section(tr('relations'),'<p>'+tr('routeGuide')+'</p>'))
 }
 function taskInfo(t,history){
   const carried=[]
@@ -278,7 +333,7 @@ function taskInfo(t,history){
   const queued=t.status==='queued'
   const terminal=['completed','cancelled','failed'].includes(t.status)
   const start=t.started_at?fmt(t.started_at):queued?tr('toStart'):tr('startNotConfirmed')
-  const finish=t.finished_at?fmt(t.finished_at):terminal?tr('endNotConfirmed'):seated(t)?tr('unfinished'):tr('toConfirm')
+  const finish=schedulePaused(t)?tr('taskStillOpen'):t.finished_at?fmt(t.finished_at):terminal?tr('endNotConfirmed'):seated(t)?tr('unfinished'):tr('toConfirm')
   let duration=queued?tr('noClock'):!t.started_at?tr('noStart'):terminal?tr('noEnd'):tr('noDuration')
   let label=tr('duration'),note=''
   if(t.started_at&&!queued){
@@ -291,7 +346,12 @@ function taskInfo(t,history){
     }else if(Number.isFinite(seconds))duration=tr('clockSkew')
     else if(['waiting','blocked'].includes(t.status))duration=tr('unfinished')
   }
-  const rows=[[tr('taskId'),esc(t.task_id)],[tr('agent'),esc(displayAgent(t))+(displayAgent(t)!==t.agent?' · '+esc(t.agent):'')],[tr('supervisor'),esc(t.parent||(t.agent==='Dot'?tr('self'):tr('notSpecified')))],[tr('model'),modelFor(t)],[tr('priority'),priority?esc(priority):tr('notSpecified')],[tr('category'),category?esc(category):tr('uncategorized')],[tr('created'),created?fmt(created):tr('noCreated')],[tr('start'),start],[tr('end'),finish],[label,duration]]
+  if(schedulePaused(t)){
+    label=tr('stageDuration')
+    duration=t.elapsed_seconds==null?tr('noDuration'):elapsed(t.elapsed_seconds)
+    note=''
+  }
+  const rows=[[tr('taskId'),esc(t.task_id)],[tr('model'),modelFor(t)],[tr('priority'),priority?esc(priority):tr('notSpecified')],[tr('category'),category?esc(category):tr('uncategorized')],[tr('created'),created?fmt(created):tr('noCreated')],[tr('start'),start],[tr('end'),finish],[label,duration]]
   if(t.elapsed_seconds!=null)rows.push([tr('reportedTime'),elapsed(t.elapsed_seconds)])
   return dl(rows)+(note?'<p class="small">'+note+'</p>':'')+(carried.length?'<p class="small">'+tr('carried')+carried.join(lang==='en'?', ':'、')+(lang==='en'?'.':'。')+'</p>':'')
 }
@@ -319,21 +379,19 @@ function showDetail(id){
   if(!t)return
   focusTask=id
   const others=tasks.filter(i=>i.agent===t.agent&&i.task_id!==id)
-  const up=members.find(a=>a.agent===t.parent)
-  const children=members.filter(a=>a.parent===t.agent&&a.agent!==t.agent)
   const related=events.filter(e=>e.task_id===id)
-  function personLink(item){return '<button class="child" '+dataAttr(item)+'>'+agentName(item.agent,displayAgent(item))+status(item)+'</button>'}
   let html=section('','<div class="cardHead">'+agentName(t.agent,displayAgent(t))+status(t)+'</div><h3 class="hero">'+esc(t.title)+'</h3>'+
     '<small class="'+(stale(t)?'caution':'')+'">'+tr('reportedAt')+' '+fmt(t.occurred_at)+'</small>'+(stale(t)?'<p><span class="caution">'+tr('stale')+'</span></p>':'')+
     mbar(t)+(uiSummary(t)?'<p><strong>'+tr('taskSummary')+'</strong> · '+esc(uiSummary(t))+'</p>':''))
   const steps=(key,items)=>items?.length?'<h3 class="subtitle">'+key+'</h3><ul>'+items.map(s=>'<li>'+esc(s)+'</li>').join('')+'</ul>':''
-  html+=section(tr('step'),'<p>'+(t.step?esc(t.step):t.status==='queued'?tr('pending'):seated(t)?tr('pendingStep'):tr('unrecordedStep'))+'</p>'+steps(tr('done'),t.done)+steps(tr('next'),t.next))
+  html+=scheduleBanner(t)+relationSection(t)
+  html+=section(tr('step'),'<p>'+(t.step?esc(t.step):schedulePaused(t)?tr('scheduledStep'):t.status==='queued'?tr('pending'):seated(t)?tr('pendingStep'):tr('unrecordedStep'))+'</p>'+steps(tr('done'),t.done)+steps(tr('next'),t.next))
   html+=section(tr('taskInfo'),taskInfo(t,related)+(displayAgent(t)!==t.agent?'<p class="small">'+tr('nameOrigin')+'</p>':''))
-  html+=section(tr('relations'),(t.parent?'<div class="small">'+tr('parent')+'</div>'+(up?personLink(up):'<p>'+esc(t.parent)+' · '+tr('emptyView')+'</p>'):'<p>'+(t.agent==='Dot'?tr('self'):tr('noBoss'))+'</p>')+(children.length?'<div class="small">'+tr('children')+'</div>'+children.map(personLink).join(''):'')+(others.length?'<h3 class="subtitle">'+tr(slots.includes(t.agent)?'slotRelated':'otherTasks')+'</h3>'+others.map(a=>'<button class="child" '+dataAttr(a)+'><span>'+esc(a.title)+'</span>'+status(a)+'</button>').join(''):''))
+  if(others.length)html+=section(tr(slots.includes(t.agent)?'slotRelated':'otherTasks'),others.map(a=>'<button class="child" '+dataAttr(a)+'><span>'+esc(a.title)+'</span>'+status(a)+'</button>').join(''))
   html+=section(tr('tokens'),tokenInfo(t))
   if(t.tools?.length)html+=section(tr('tools'),dl(t.tools.map(v=>[v.name,metric(v.count)+(lang==='en'&&v.count===1?' call':tr('calls'))])))
   html+=section(tr('files'),t.files?.length?t.files.map(f=>'<div class="file">'+icon('file')+(f.url?'<a href="'+esc(f.url)+'" rel="noreferrer noopener" target="_blank">'+esc(f.name)+'</a>':'<span>'+esc(f.name)+'</span><span class="small">'+tr('noLink')+'</span>')+'</div>').join(''):'<p>'+tr('noFiles')+'</p>')
-  html+=section(tr('reports'),related.map(e=>'<div class="ev" style="--tone:'+STATUS[e.status][1]+'"><div class="summary"><span>'+STATUS[e.status][0]+'</span><span>'+progressLabel(e)+'</span></div><time>'+fmt(e.occurred_at)+'</time>'+(e.step?'<p>'+esc(e.step)+'</p>':'')+(uiSummary(e)&&uiSummary(e)!==e.step?'<p>'+esc(uiSummary(e))+'</p>':'')+'</div>').join('')+(!demo&&hasMore?'<p class="small">'+tr('partialTask')+'</p>':''))
+  html+=section(tr('reports'),related.map(e=>'<div class="ev" style="--tone:'+statusStyle(e)[1]+'"><div class="summary"><span>'+statusStyle(e)[0]+'</span><span>'+progressLabel(e)+'</span></div><time>'+fmt(e.occurred_at)+'</time>'+(e.step?'<p>'+esc(e.step)+'</p>':'')+(uiSummary(e)&&uiSummary(e)!==e.step?'<p>'+esc(uiSummary(e))+'</p>':'')+'</div>').join('')+(!demo&&hasMore?'<p class="small">'+tr('partialTask')+'</p>':''))
   showSheet(tr('details'),html)
 }
 $('#sheet').addEventListener('click',e=>{if(e.target===$('#sheet')&&e.clientX<$('#sheet').getBoundingClientRect().left)$('#sheet').close()})

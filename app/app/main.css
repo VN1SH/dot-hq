@@ -255,3 +255,17 @@ html[lang=en] .event .what{min-width:0}
 .saveNames{display:block;width:100%;border-radius:9px;background:var(--mint);color:#122331;font:600 1rem system-ui;padding:13px}
 .alias-body :disabled{opacity:.6;cursor:wait}
 @media(max-width:360px){.name-row{grid-template-columns:3.5rem minmax(0,1fr) auto;gap:5px}.name-row input{padding-inline:6px}}
+
+/* Current assignment only; independent of physical desk count. */
+.reporting{display:flex;flex-wrap:wrap;gap:4px 12px;max-width:100%;font-size:.84rem;color:var(--muted);line-height:1.45;overflow-wrap:anywhere}
+.reporting>span:first-child{color:var(--mint)}
+.projectLink{border-top:1px solid var(--line);min-height:44px}
+.projectLink>span:first-child,.reporting>span{min-width:0;overflow-wrap:anywhere}
+.projectLink b,.projectLink small{display:block;overflow-wrap:anywhere;white-space:normal}
+.projectLink small{margin-top:4px}
+@media(max-width:460px){.projectLink{align-items:flex-start;flex-direction:column;gap:5px}}
+
+.schedule-note,.schedule-card{border-inline-start:3px solid #c6aeff;padding:8px 12px;border-radius:4px;background:#34304b;color:#eee8ff;line-height:1.45;overflow-wrap:anywhere}
+.schedule-note{margin:8px 0}
+.schedule-note>span,.schedule-card>span{display:block;margin-top:3px;font-size:.89rem}
+.schedule-note p{margin:5px 0;color:var(--muted)}
