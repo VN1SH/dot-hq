@@ -1,0 +1,22 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "author": {
+    "name": "VN1SH"
+  },
+  "description": "Private task board and pixel office · 个人任务指挥中心与像素办公室",
+  "name": "dot-hq",
+  "version": "1.1.1",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "capabilities": [],
+        "category": "Other",
+        "defaultPrompt": null,
+        "developerName": "VN1SH",
+        "displayName": "Dot HQ",
+        "longDescription": "Private task board and pixel office · 个人任务指挥中心与像素办公室",
+        "shortDescription": "Private task board and pixel office · 个人任务指挥中心与像素办公室"
+      }
+    }
+  }
+}

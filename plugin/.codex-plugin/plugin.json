@@ -1,0 +1,19 @@
+{
+  "interface": {
+    "capabilities": [],
+    "category": "Other",
+    "defaultPrompt": null,
+    "developerName": "VN1SH",
+    "displayName": "Dot HQ",
+    "longDescription": "Private task board and pixel office · 个人任务指挥中心与像素办公室",
+    "shortDescription": "Private task board and pixel office · 个人任务指挥中心与像素办公室"
+  },
+  "name": "dot-hq",
+  "version": "1.1.1",
+  "description": "Private task board and pixel office · 个人任务指挥中心与像素办公室",
+  "author": {
+    "name": "VN1SH"
+  },
+  "keywords": [],
+  "skills": "./skills"
+}

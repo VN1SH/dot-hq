@@ -1,0 +1,5 @@
+interface:
+  display_name: "Dot HQ · Dispatch / 派活登记"
+  short_description: "Report and verify assignments · 登记派活并回读核对"
+policy:
+  allow_implicit_invocation: true
