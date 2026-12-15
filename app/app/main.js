@@ -234,12 +234,12 @@ function showRoom(){
   '<section class="panel recent"><div class="head"><h2>'+tr('recent')+'</h2><button class="link" data-view="history">'+tr('allReports')+'</button></div>'+(events.length?'<div class="events">'+events.slice(0,4).map(t=>eventLine(t,true)).join('')+'</div>':'<div class="empty"><p>'+(fault?tr('recentError'):loaded?tr('noRecent'):tr('loadingReports'))+'</p></div>')+'</section>'
 }
 function scheduleTime(t){
-  return t.resume_at?'<span>'+tr('recheckAt')+' · <time datetime="'+esc(t.resume_at)+'">'+fmt(t.resume_at)+'</time></span>':''
+  return t.resume_at?'<span>'+tr('scheduledAt')+' · <time datetime="'+esc(t.resume_at)+'">'+fmt(t.resume_at)+'</time></span>':''
 }
 function scheduleBanner(t){
   if(!schedulePaused(t))return ''
   const passed=t.resume_at&&Date.parse(t.resume_at)<=now()
-  return '<div class="schedule-note"><strong>'+tr('stageDone')+'</strong>'+scheduleTime(t)+
+  return '<div class="schedule-note"><strong>'+tr('scheduledStep')+'</strong>'+scheduleTime(t)+
     '<p>'+tr('scheduledStopped')+'</p>'+(passed?'<p>'+tr('schedulePassed')+'</p>':'')+'</div>'
 }
 function eventLine(t,recent=false){
@@ -385,7 +385,7 @@ function showDetail(id){
     mbar(t)+(uiSummary(t)?'<p><strong>'+tr('taskSummary')+'</strong> · '+esc(uiSummary(t))+'</p>':''))
   const steps=(key,items)=>items?.length?'<h3 class="subtitle">'+key+'</h3><ul>'+items.map(s=>'<li>'+esc(s)+'</li>').join('')+'</ul>':''
   html+=scheduleBanner(t)+relationSection(t)
-  html+=section(tr('step'),'<p>'+(t.step?esc(t.step):schedulePaused(t)?tr('scheduledStep'):t.status==='queued'?tr('pending'):seated(t)?tr('pendingStep'):tr('unrecordedStep'))+'</p>'+steps(tr('done'),t.done)+steps(tr('next'),t.next))
+  html+=section(tr('step'),'<p>'+(t.step?esc(t.step):schedulePaused(t)?tr('stageDone'):t.status==='queued'?tr('pending'):seated(t)?tr('pendingStep'):tr('unrecordedStep'))+'</p>'+steps(tr('done'),t.done)+steps(tr('next'),t.next))
   html+=section(tr('taskInfo'),taskInfo(t,related)+(displayAgent(t)!==t.agent?'<p class="small">'+tr('nameOrigin')+'</p>':''))
   if(others.length)html+=section(tr(slots.includes(t.agent)?'slotRelated':'otherTasks'),others.map(a=>'<button class="child" '+dataAttr(a)+'><span>'+esc(a.title)+'</span>'+status(a)+'</button>').join(''))
   html+=section(tr('tokens'),tokenInfo(t))

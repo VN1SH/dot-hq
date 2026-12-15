@@ -38,7 +38,7 @@ const reportSchema=object({
   title:text(100,'Sanitized short title. No private identifiers, URLs or log text.'),
   status:{type:'string',enum:taskStatus},occurred_at:dateField,
   wait_reason:optional({type:'string',enum:['schedule'],description:'Only on waiting when the current stage is complete, the worker has stopped, and an authorized follow-up is scheduled. Not a user confirmation.'}),
-  resume_at:optional({...dateField,description:'Known scheduled review time, not execution start. Only with wait_reason schedule; no automatic resume.'}),
+  resume_at:optional({...dateField,description:'Known scheduled follow-up time, not execution start. Only with wait_reason schedule; no automatic resume.'}),
   step:optional(text(180,'Current step in plain language.')),summary:optional(text(380,'Sanitized public-facing result or blocker, not raw conversation text.')),
   model:optional(text(60,'Actual, verified model only; do not infer it.')),
   progress:optional(integer(100)),created_at:optional(dateField),started_at:optional({...dateField,description:'Confirmed execution start only. Preserve it through one continuous phase. Never use assignment or ordinary status times.'}),
@@ -109,7 +109,7 @@ async function scope(request){
 // Compatibility for an authenticated report written by a host with an older
 // tool schema. Only explicit, whole step attestations are recognized.
 const pauseRule=a=>"("+a+".status_tag='waiting' AND ("+a+".wait_kind='schedule' OR ("+a+
-  ".wait_kind IS NULL AND ("+a+".step_text IN ('本阶段完成，等待定时复测','Stage complete; awaiting scheduled recheck') OR "+
+  ".wait_kind IS NULL AND ("+a+".step_text IN ('本阶段已完成，等待定时续办','Stage complete; awaiting scheduled follow-up','本阶段完成，等待定时复测','Stage complete; awaiting scheduled recheck') OR "+
   a+".step_text GLOB '本阶段完成，等待 [0-9][0-9]/[0-9][0-9] [0-9][0-9]:[0-9][0-9] 定时复测；无需用户确认'))))"
 const pauseJSON=(a,field)=>pauseRule(a).replaceAll(a+".status_tag","json_extract("+field+",'$.status')")
   .replaceAll(a+".wait_kind","json_extract("+field+",'$.wait_reason')").replaceAll(a+".step_text","json_extract("+field+",'$.step')")
@@ -125,7 +125,7 @@ async function insert(db,owner,report){
     if(alias)check(!/^(?:(?:thr(?:ead)?|session|agent|run|conv(?:ersation)?|TaskTopic|libfile|ccarenv|appgprj|plugin_asdk)_[a-z0-9_-]{12,}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/i.test(alias),'Use only short local aliases.')
   }
   if(report.wait_reason)check(report.status==='waiting'&&!report.finished_at&&!report.start_event,'A scheduled pause is waiting, not a task finish or start.')
-  if(report.resume_at)check(report.wait_reason==='schedule'&&report.resume_at>report.occurred_at,'Set an explicitly scheduled review time after this update.')
+  if(report.resume_at)check(report.wait_reason==='schedule'&&report.resume_at>report.occurred_at,'Set an explicitly scheduled follow-up time after this update.')
   if(report.start_event==='started'){
     check(report.status==='running'&&(!report.started_at||report.started_at===report.occurred_at),'A start event must be the confirmed execution start.')
     report.started_at=report.occurred_at
@@ -203,7 +203,7 @@ const priorStart="(SELECT h.payload FROM hq_reports h WHERE h.owner_key=r.owner_
   "ORDER BY h.occurred_at DESC,h.seq DESC LIMIT 1)"
 const extras=",CASE WHEN json_extract(r.payload,'$.started_at') IS NULL THEN "+priorStart+" END AS prior,"+
   "(SELECT u.payload FROM hq_external_usage u WHERE u.owner_key=r.owner_key AND u.task_id=r.task_id ORDER BY u.as_of DESC LIMIT 1) AS usage"
-const legacyScheduleStep=step=>/^(?:本阶段完成，等待定时复测|Stage complete; awaiting scheduled recheck|本阶段完成，等待 [0-9]{2}\/[0-9]{2} [0-9]{2}:[0-9]{2} 定时复测；无需用户确认)$/.test(step||'')
+const legacyScheduleStep=step=>/^(?:本阶段已完成，等待定时续办|Stage complete; awaiting scheduled follow-up|本阶段完成，等待定时复测|Stage complete; awaiting scheduled recheck|本阶段完成，等待 [0-9]{2}\/[0-9]{2} [0-9]{2}:[0-9]{2} 定时复测；无需用户确认)$/.test(step||'')
 function projected(row){
   const t=JSON.parse(row.payload)
   if(t.status==='waiting'&&!t.wait_reason&&legacyScheduleStep(t.step))t.wait_reason='schedule'
@@ -316,7 +316,7 @@ async function mcp(req,db){
   if(!isObj(msg)||msg.jsonrpc!=='2.0'||typeof msg.method!=='string')return rpcError(null,-32600,'Invalid Request')
   const {id=null,method,params}=msg
   if(!(id===null||typeof id==='string'&&id.length<=128||Number.isSafeInteger(id)))return rpcError(null,-32600,'Invalid id')
-  const serverInfo={name:'dot-hq',version:'1.2.1'}
+  const serverInfo={name:'dot-hq',version:'1.2.2'}
   if(method==='server/discover')return rpc(id,{supportedVersions:['2026-07-28'],capabilities:{tools:{}},serverInfo})
   if(method==='initialize')return rpc(id,{protocolVersion:'2026-07-28',capabilities:{tools:{}},serverInfo})
   if(method==='notifications/initialized')return new Response(null,{status:202,headers:HEADERS})

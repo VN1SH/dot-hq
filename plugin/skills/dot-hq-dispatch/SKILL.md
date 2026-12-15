@@ -68,12 +68,12 @@ Use the language of the person requesting the work. The lead is the single write
 4. Use a new event ID per change. For an uncertain write, check first; retry the exact same payload at most once if permitted and not superseded. A conflict or missing read-back means unverified, not permission to bypass controls. Do not create activity merely to keep the dashboard fresh.
 5. Never send raw prompts, session identifiers, private records, credentials, device paths or secret links. Do not read internal sessions or delegate more work just to report.
 
-## 阶段完成后，等定时复测
+## 本阶段已完成，等待定时续办
 
-- 已完成当前阶段、下一步有明确排期且执行者真的停工时，交回脱敏成果和复测所需线索，然后结束本轮工作。不要让执行者空转、反复检查或为了填面板临时加活。主 Dot 或获授权的直接负责人保留原有定时流程；插件不建立、触发、修改或代替定时任务。
-- 任务还没结束。沿用 task_id、当前 phase、执行者及已经核实的层级，提交 status=waiting、wait_reason=schedule；已核实时再传 resume_at（含秒与时区的排期），步骤和 done 写真实阶段成果，next 写具体复测项。不要填整任务 finished_at，不把排期当开工，不清零用量、进度或把它标成等待用户确认。只在实际需要决定时才请求确认。如果当前宿主尚未刷新参数，把 step 写成完整的「本阶段完成，等待定时复测」，next 中另以真人可读时间记录排期。不要从旧记录正文猜测或回填。
-- 到时、自动提醒或收到任务不等于开工，也不保证原代理已恢复。只能在真正开始复测后提交 running：任务别名不变，使用新的 phase，明确记录已核实的实际 started_at，或仅在事件本身确为实际开工时使用 start_event=started 和实际 occurred_at。不得沿用前阶段起始时间，不把 scheduled time 写成开始。不能恢复时，报告实际等待或阻塞的原因，不先填 running。
-- 仍由唯一登记人写和回读。回读核对 report_id、task_id、status、等待原因、已提供的复测排期；恢复回读核对新阶段和实际开工证据。旧数据保留，不仅为改文案重报状态。
+- 已完成当前阶段、下一步有明确排期且执行者真的停工时，交回脱敏成果和续办所需线索，然后结束本轮工作。不要让执行者空转、反复检查或为了填面板临时加活。主 Dot 或获授权的直接负责人保留原有定时流程；插件不建立、触发、修改或代替定时任务。
+- 任务还没结束。沿用 task_id、当前 phase、执行者及已经核实的层级，提交 status=waiting、wait_reason=schedule；已核实时再传 resume_at（含秒与时区的排期），步骤和 done 写真实阶段成果，next 写具体事项，例如复测、数据更新后检查、导出或继续执行。不要填整任务 finished_at，不把排期当开工，不清零用量、进度或把它标成等待用户确认。只在实际需要决定时才请求确认。如果当前宿主尚未刷新参数，把 step 写成完整的「本阶段已完成，等待定时续办」，next 中另以真人可读时间记录排期。不要从旧记录正文猜测或回填。
+- 到时、自动提醒或收到任务不等于开工，也不保证原代理已恢复。只能在真正开始续办后提交 running：任务别名不变，使用新的 phase，明确记录已核实的实际 started_at，或仅在事件本身确为实际开工时使用 start_event=started 和实际 occurred_at。不得沿用前阶段起始时间，不把 scheduled time 写成开始。不能恢复时，报告实际等待或阻塞的原因，不先填 running。
+- 仍由唯一登记人写和回读。回读核对 report_id、task_id、status、等待原因、已提供的续办排期；恢复回读核对新阶段和实际开工证据。旧数据保留，不仅为改文案重报状态。
 
 ## 开工证据和可选外部汇总
 

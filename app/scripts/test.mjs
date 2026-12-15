@@ -619,6 +619,14 @@ console.log('PASS: explicit task metadata only, assignment separation, model iso
  assert.ok((await record(compat)).ok)
  assert.equal((await read('older-atlas')).wait_reason,'schedule')
  assert.equal((await read('older-atlas')).resume_at,undefined)
+ for(const [n,step] of ['本阶段已完成，等待定时续办','Stage complete; awaiting scheduled follow-up','本阶段完成，等待定时复测','Stage complete; awaiting scheduled recheck'].entries()){
+   const task_id='follow-up-'+n
+   const marker={...compat,task_id,report_id:task_id,step,next:['Export the updated diagrams']}
+   assert.ok((await record(marker)).ok)
+   assert.equal((await read(task_id)).wait_reason,'schedule')
+   assert.equal((await read(task_id)).next[0],'Export the updated diagrams')
+   assert.ok((await record({...marker,report_id:task_id+'-premature',status:'running',phase:'export',step:'Export',occurred_at:'2026-06-01T05:16:00Z'})).error)
+ }
  assert.ok((await record({...compat,report_id:'legacy-normal',task_id:'ordinary',step:'Waiting for a decision about a scheduled recheck'})).ok)
  assert.equal((await read('ordinary')).wait_reason,undefined)
  assert.ok((await record({...compat,report_id:'bad-resume',status:'running',phase:'recheck',occurred_at:'2026-06-01T05:16:00Z'})).error)
@@ -821,7 +829,7 @@ ctx.pauseData=[
  {...snapshot('atlas','dots3','28','waiting'),wait_reason:'schedule',resume_at:'2040-07-02T06:45:00Z',phase:'draft',elapsed_seconds:600,title:'Atlas recheck'},
  {...snapshot('planning','dots2','25','waiting'),title:'Pick a template'},
  {...snapshot('manual','dots4','26','blocked'),title:'Missing approval'},
- {...snapshot('visit','dots7','04','waiting'),wait_reason:'schedule',resume_at:'2026-07-02T06:45:00Z',phase:'draft',title:'Overdue recheck'},
+ {...snapshot('visit','dots7','04','waiting'),wait_reason:'schedule',resume_at:'2026-07-02T06:45:00Z',phase:'draft',title:'Scheduled inventory export',next:['Export updated inventory']},
  {...snapshot('atlas','dots3','21','running'),phase:'draft'}
 ]
 for(const locale of ['zh-CN','en']){
@@ -832,7 +840,7 @@ for(const locale of ['zh-CN','en']){
  assert.match(joined,/Dot/);assert.match(joined,/dots2/);assert.match(joined,/dots4/)
  run("view='control';render()")
  const results=element('#results').innerHTML
- assert.ok(results.includes(en?'Waiting for scheduled recheck':'等待定时复测'))
+ assert.ok(results.includes(en?'Scheduled follow-up':'定时续办'))
  assert.ok(results.includes(en?'Waiting for confirmation':'待确认'))
  assert.ok(results.includes(en?'Blocked':'受阻'))
  assert.match(element('#filters').innerHTML,/data-filter="scheduled"/)
@@ -841,13 +849,16 @@ for(const locale of ['zh-CN','en']){
  assert.doesNotMatch(element('#results').innerHTML,/Pick a template/)
  run("showDetail('atlas')")
  let modal=element('#detail').innerHTML
- assert.ok(modal.includes(en?'Stage complete':'本阶段已完成'))
+ assert.ok(modal.includes(en?'Stage complete; waiting for the scheduled follow-up':'本阶段已完成，等待定时续办'))
+ assert.ok(modal.includes(en?'Scheduled follow-up time':'计划续办时间'))
  assert.ok(modal.includes(en?'Task still open':'任务未结束'))
  assert.ok(modal.includes(en?'Reported stage duration':'已上报的阶段用时'))
  assert.match(modal,/2040/)
  assert.doesNotMatch(modal,/计划时间已过|scheduled time has passed/)
  run("showDetail('visit')")
  assert.ok(element('#detail').innerHTML.includes(en?'The scheduled time has passed':'计划时间已过'))
+ assert.match(element('#detail').innerHTML,/Export updated inventory/)
+ assert.doesNotMatch(element('#detail').innerHTML,/recheck|复测/i)
  run("raw=[...pauseData,{...pauseData[4],task_id:'unrelated',report_id:'u-x'}];view='office';render()")
  assert.match(run('onDuty.map(t=>t.agent+":"+t.task_id).join("/")'),/dots3:unrelated/)
  run("raw=[...pauseData,{...pauseData[4],report_id:'real-recheck',phase:'recheck',occurred_at:'2040-07-02T06:47:00Z'}];render()")
