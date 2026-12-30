@@ -1,0 +1,5 @@
+interface:
+  display_name: "Dot HQ 成果验收"
+  short_description: "按实际版本和用户路径核验，区分交付、验收与效果。"
+policy:
+  allow_implicit_invocation: true

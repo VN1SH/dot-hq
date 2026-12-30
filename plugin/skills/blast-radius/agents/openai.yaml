@@ -1,0 +1,5 @@
+interface:
+  display_name: "变更影响分析"
+  short_description: "追踪共享依赖及间接受影响对象，在变更前识别回归。"
+policy:
+  allow_implicit_invocation: true

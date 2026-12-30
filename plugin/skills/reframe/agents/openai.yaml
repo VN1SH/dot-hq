@@ -1,0 +1,5 @@
+interface:
+  display_name: "专业重述"
+  short_description: "将模糊想法映射到准确的专业术语、可见差异和明确需求。"
+policy:
+  allow_implicit_invocation: true

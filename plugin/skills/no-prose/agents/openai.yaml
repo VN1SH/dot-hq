@@ -1,0 +1,5 @@
+interface:
+  display_name: "精简冗余指令"
+  short_description: "评估说明文字的实际价值，减少上下文负担。"
+policy:
+  allow_implicit_invocation: true

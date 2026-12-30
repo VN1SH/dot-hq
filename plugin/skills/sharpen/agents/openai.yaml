@@ -1,0 +1,5 @@
+interface:
+  display_name: "深化需求"
+  short_description: "把已有需求改成可验证、范围明确的执行提示词。"
+policy:
+  allow_implicit_invocation: true

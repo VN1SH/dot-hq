@@ -1,0 +1,5 @@
+interface:
+  display_name: "交叉审查"
+  short_description: "独立寻找反例，以可复现证据确认问题和影响。"
+policy:
+  allow_implicit_invocation: true

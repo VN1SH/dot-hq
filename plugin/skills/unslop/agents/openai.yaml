@@ -1,0 +1,5 @@
+interface:
+  display_name: "去除 AI 腔"
+  short_description: "按受众和发布场景润色，保留原意、证据和语气。"
+policy:
+  allow_implicit_invocation: true

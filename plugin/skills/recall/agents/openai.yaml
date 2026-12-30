@@ -1,0 +1,5 @@
+interface:
+  display_name: "恢复项目上下文"
+  short_description: "根据当前授权的历史和最新成果重建项目进度与下一步。"
+policy:
+  allow_implicit_invocation: true

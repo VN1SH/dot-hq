@@ -1,0 +1,5 @@
+interface:
+  display_name: "Dot HQ 工作流复盘"
+  short_description: "从重复纠错和成功案例提炼可验证改进，检查自动化浪费。"
+policy:
+  allow_implicit_invocation: true

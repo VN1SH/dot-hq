@@ -1,0 +1,5 @@
+interface:
+  display_name: "提炼个人工作模式"
+  short_description: "从多次真实任务识别稳定偏好并设计个人工作流。"
+policy:
+  allow_implicit_invocation: true

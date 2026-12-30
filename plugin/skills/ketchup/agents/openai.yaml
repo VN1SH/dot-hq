@@ -1,0 +1,5 @@
+interface:
+  display_name: "增量进展简报"
+  short_description: "汇总上次沟通后的变化和所有待拍板事项。"
+policy:
+  allow_implicit_invocation: true

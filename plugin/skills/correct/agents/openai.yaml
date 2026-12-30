@@ -1,0 +1,5 @@
+interface:
+  display_name: "纠错与防复发"
+  short_description: "定位反复失败的根因，将纠正转化为可重复检查。"
+policy:
+  allow_implicit_invocation: true

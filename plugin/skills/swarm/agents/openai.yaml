@@ -1,0 +1,5 @@
+interface:
+  display_name: "分片协作"
+  short_description: "将可分离的任务分配到有限执行席，检查覆盖和遗漏。"
+policy:
+  allow_implicit_invocation: true

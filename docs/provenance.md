@@ -33,3 +33,9 @@ The project was built with AI assistance. A pixel office is the visual concept. 
 | License text | [Unmodified PolyForm text](https://polyformproject.org/licenses/noncommercial/1.0.0.txt). The example company in the license is not an attribution for this project. |
 
 This inventory is not a guarantee of ownership. Project licensing can cover only material the licensor can license. Check modification, redistribution and credit requirements separately before adding third-party assets. Do not publish real hosting manifests, bindings, reports, personal details or repository history. Deleting a public file later cannot reliably remove copies in forks or clones.
+
+## 插件工作方法 · Plugin workflows
+
+v2.3.0 参考 Lauren Tan 的 [pstack](https://github.com/cursor/plugins/tree/main/pstack) 工作方法。各技能保留相应参考链接。公开包仅含 Dot HQ 的适配说明、辅助脚本、无绑定清单和许可说明。脚本使用 Python 标准库。实际站点绑定、用户偏好和任务记录不随包分发。
+
+The Dot HQ adaptations draw on [pstack](https://github.com/cursor/plugins/tree/main/pstack) by Lauren Tan. Individual skills link to relevant references. The distribution contains the adapted workflows, standard-library Python helpers, unbound manifests and notices. It excludes live Site bindings, user preferences and task records.

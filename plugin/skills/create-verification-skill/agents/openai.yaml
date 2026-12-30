@@ -1,0 +1,5 @@
+interface:
+  display_name: "创建项目验收方法"
+  short_description: "把真实用户路径和可重跑检查整理为项目专属验收技能。"
+policy:
+  allow_implicit_invocation: true

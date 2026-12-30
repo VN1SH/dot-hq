@@ -1,0 +1,5 @@
+interface:
+  display_name: "方案竞选"
+  short_description: "在同一约束下独立比较候选方案并复验最终组合。"
+policy:
+  allow_implicit_invocation: true

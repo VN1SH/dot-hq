@@ -1,0 +1,5 @@
+interface:
+  display_name: "Dr Eggbot · 流程改进专员"
+  short_description: "只负责改进团队工作流，按需接单，向唯一主管回交。"
+policy:
+  allow_implicit_invocation: true

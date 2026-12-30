@@ -1,0 +1,5 @@
+interface:
+  display_name: "主 Dot 个人助理"
+  short_description: "按项目记住常见追问，交接时提醒核查，交付时优先回答。"
+policy:
+  allow_implicit_invocation: true

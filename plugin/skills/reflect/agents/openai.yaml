@@ -1,0 +1,5 @@
+interface:
+  display_name: "经验提炼"
+  short_description: "从已验收的工作中提炼可复用经验和最小修订。"
+policy:
+  allow_implicit_invocation: true
