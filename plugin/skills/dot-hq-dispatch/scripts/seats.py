@@ -1,8 +1,27 @@
 """Read an anonymous point-in-time capacity snapshot. No side effects."""
 import json
 import sys
+import re
 
-SLOTS = {"dots" + str(i) for i in range(1, 7)}
+def slot_valid(s):
+    return isinstance(s, str) and re.fullmatch(r"dots[1-9][0-9]{0,23}", s) is not None
+
+def capacity(data):
+    # Only pass overrides from the owner's verified instruction for this task.
+    # This offline check cannot authenticate the source of a policy.
+    if "policy" not in data:
+        return 6
+    policy = data["policy"]
+    if (not isinstance(policy, dict) or set(policy) != {"approved", "cap"}
+            or policy["approved"] is not True):
+        return None
+    cap = policy["cap"]
+    if cap == "host":
+        return max(6, data["limit"])
+    if type(cap) is int and cap >= 6:
+        return cap
+    return None
+
 
 def check(data):
     if not isinstance(data, dict) or data.get("known") is not True:
@@ -13,9 +32,14 @@ def check(data):
     held, new = data.get("held"), data.get("request")
     for slots in (held, new):
         if (not isinstance(slots, list) or
-            any(not isinstance(s, str) or s not in SLOTS for s in slots)
+            any(not slot_valid(s) for s in slots)
             or len(set(slots)) != len(slots)):
             return "invalid"
+    cap = capacity(data)
+    if cap is None:
+        return "invalid-policy"
+    if any(int(s[4:]) > cap for s in new):
+        return "outside-policy"
     if not new or set(new).intersection(held):
         return "conflict"
     if "dots1" not in held and new != ["dots1"]:
@@ -27,7 +51,7 @@ def check(data):
         if new != ["dots6"] or purpose != "improvement" or "dots1" not in held:
             return "reserved"
     used = len(held) + data["legacy"]
-    if len(new) > min(data["free"], min(6, data["limit"]) - used):
+    if len(new) > min(data["free"], min(cap, data["limit"]) - used):
         return "queue"
     return "within-limit"
 

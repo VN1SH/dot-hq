@@ -13,6 +13,7 @@ coverage/
 *.log
 *.zip
 !/packages/dot-hq-2.3.0.zip
+!/packages/dot-hq-2.4.0.zip
 *.tar.gz
 *.key
 *.pem

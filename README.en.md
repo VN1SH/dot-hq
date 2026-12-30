@@ -12,9 +12,9 @@ When Dot delegates work, the other agents usually work in the background. It can
 
 **Language:** Chinese browser locales default to Simplified Chinese; all others default to English. Switch at the top right. Only the language choice is stored locally if the browser allows it. Task content remains in its original language and is not sent for translation.
 
-## Plugin v2.3.0
+## Plugin v2.4.0
 
-[Download plugin ZIP](packages/dot-hq-2.3.0.zip) · [SHA-256](packages/dot-hq-2.3.0.zip.sha256) · [Browse the skills](plugin/skills/)
+[Download plugin ZIP](packages/dot-hq-2.4.0.zip) · [SHA-256](packages/dot-hq-2.4.0.zip.sha256) · [Browse the skills](plugin/skills/)
 
 Upgrading from v1.2.2? Extract and review `skills/`, compare any local customizations and merge the directory into your private plugin. Keep both live manifests and your Site connection. The bundled manifests are unbound examples. This update leaves the app and database unchanged. New users still need to deploy their own Site.
 
@@ -25,7 +25,7 @@ Upgrading from v1.2.2? Extract and review `skills/`, compare any local customiza
 | `dots2`–`dots5` | Execute work and review results as needed. |
 | `dots6` | Dr Eggbot investigates recurring issues and proposes improvements. |
 
-Main Dot sits outside the six-agent cap across all projects. Lower host limits take precedence. Extra dashboard floors display records without increasing capacity. Installation starts no work. A separate ChatGPT or Codex task requires an explicit request for that task and support from the host. Preferences, model names and full seats never authorize new conversations.
+Main Dot does not count toward the default of six sub-Dots. The platform maximum is untested. Tell Main Dot “Allow up to 8 sub-Dots for this task”, “Use the host limit for this task” or “Restore the default of six”. Extra slots start at dots7 and can execute or review work. The six editable roster entries stay the same. Overrides apply to the current task by default. Verified host limits and concurrent availability still apply across projects. No new agents start if capacity is unknown. Extra dashboard floors display records without increasing capacity. Installation starts no work. A separate ChatGPT or Codex task requires an explicit request for that task and support from the host. Preferences, model names and full seats never authorize new conversations.
 
 Try “When reporting a plugin update, distinguish saved, visible and tested” and then “Which checks have you remembered?” The included Python tools only check inputs and compute results locally. The host supplies task creation and private storage.
 
